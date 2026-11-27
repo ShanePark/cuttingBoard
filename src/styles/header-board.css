@@ -125,10 +125,10 @@
 .workspace::-webkit-scrollbar { width: 8px; }
 .workspace::-webkit-scrollbar-track { background: transparent; }
 .workspace::-webkit-scrollbar-thumb { background: var(--border); border-radius: 8px; }
-/* One board-wide column track: a group spans as many columns as it has cards, so a
-   one-card group and a two-card group pack onto the same row when three columns fit. */
+/* One board-wide column track: board-layout-plan.ts gives each group a span (also its number of
+   card columns) and the groups flow in order, so a later group never jumps into an earlier row. */
 .board {
-  /* board-layout.ts sets --tile-density to 0 (roomy) or 1 (compact) once a board fills up;
+  /* board-layout.ts sets --tile-density to 0 (roomy) or 1 (compact) from the layout plan;
      every tile metric below picks its roomy or its compact value from that single number.
      The side padding stays on --page-inset so the board shares one left edge with the
      toolbar and the console. */
@@ -137,7 +137,7 @@
   min-height: 100%;
   display: grid;
   grid-template-columns: repeat(var(--board-columns, 1), minmax(0, 1fr));
-  grid-auto-flow: row dense;
+  grid-auto-flow: row;
   align-content: start;
   align-items: start;
   gap: calc(12px - 4px * var(--tile-density));
