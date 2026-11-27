@@ -101,10 +101,13 @@
 .launch-view > .split-view-list, .services-view > .split-view-list, .docker-view > .split-view-list { min-height: 0; }
 .launch-view > .split-view-list > .launch-list { width: 100%; }
 
-/* An idle profile has nothing running: the panel sinks toward the canvas, drops its lift and names its state. */
-.launch-profile.is-idle { border-color: var(--hairline); background: color-mix(in srgb, var(--panel) 55%, var(--canvas)); box-shadow: none; }
-.launch-profile.is-idle .section-accent { background: var(--text-dim); opacity: .4; }
-.launch-profile.is-idle .launch-profile-heading h2 { color: var(--text-dim); }
+/* An idle profile or Docker group has nothing running: the panel sinks toward the canvas, drops its lift and names its state. */
+.launch-profile.is-idle,
+.docker-view .service-section.is-idle { border-color: var(--hairline); background: color-mix(in srgb, var(--panel) 55%, var(--canvas)); box-shadow: none; }
+.launch-profile.is-idle .section-accent,
+.docker-view .service-section.is-idle .section-accent { background: var(--text-dim); opacity: .4; }
+.launch-profile.is-idle .launch-profile-heading h2,
+.docker-view .service-section.is-idle .section-header h2 { color: var(--text-dim); }
 .section-state { flex: 0 0 auto; height: calc(20px - 2px * var(--tile-density)); display: inline-flex; align-items: center; padding: 0 8px; border: 0; border-radius: var(--radius-pill); background: var(--surface-alt); color: var(--text-dim); font-size: 11px; font-weight: 600; line-height: 1; letter-spacing: 0; text-transform: none; }
 /* A stopped task or container sinks below its section and loses its colour; only its controls keep full strength.
    A stopped container that is starting keeps its full card so the busy state reads clearly. */
@@ -126,6 +129,14 @@
 .container-tile.is-stopped:not(.is-busy) .tile-metrics { border-color: transparent; background: transparent; box-shadow: inset 0 0 0 1px var(--hairline); }
 .task-card.state-stopped .port-chip,
 .container-tile.is-stopped:not(.is-busy) .port-chip { color: var(--text-dim); }
+/* Docker lists stopped and running containers side by side, so a stopped container recedes further than a stopped task:
+   a flatter surface, a greyscale icon and faded state and ports. The tech icon stays and the controls keep full strength. */
+.container-tile.is-stopped:not(.is-busy, .is-selected) { --task-idle-surface: color-mix(in srgb, var(--surface) 20%, var(--panel)); }
+.container-tile.is-stopped:not(.is-busy) .icon-well { opacity: .42; }
+.container-tile.is-stopped:not(.is-busy) .icon-well .tech-icon { filter: grayscale(1); }
+.container-tile.is-stopped:not(.is-busy) .tile-name { opacity: .8; }
+.container-tile.is-stopped:not(.is-busy) .tile-metrics,
+.container-tile.is-stopped:not(.is-busy) .port-row { opacity: .55; }
 .task-card .metric-state.state-stopped { color: var(--text-dim); }
 .task-card .metric-state.state-running { color: var(--ok); }
 .task-card .metric-state.state-failed { color: var(--danger); }

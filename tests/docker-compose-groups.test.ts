@@ -8,6 +8,7 @@ import {
   composeDownStateClass,
   composeDownStatusText,
   groupContainers,
+  groupHasRunningContainer,
   startComposeDownLogPolling,
   STANDALONE_GROUP_NAME,
   type ComposeDownConsoleState
@@ -34,6 +35,41 @@ function groupNamed(groups: ReturnType<typeof groupContainers>, name: string) {
   assert.ok(group, `missing group ${name}`);
   return group;
 }
+
+test("lists groups with a running container before idle groups, alphabetically within each tier", () => {
+  const groups = groupContainers([
+    container("lone-idle", null, "exited"),
+    container("db", "alpha-dev", "exited"),
+    container("web", "zulu", "exited"),
+    container("web", "zulu", "running"),
+    container("lone-up", null),
+    container("api", "mango"),
+    container("cache", "bravo", "created")
+  ]);
+
+  assert.deepEqual(groups.map((group) => group.project), ["mango", "zulu", null, "alpha-dev", "bravo"]);
+  assert.deepEqual(groups.map(groupHasRunningContainer), [true, true, true, false, false]);
+});
+
+test("keeps the standalone group last among idle groups", () => {
+  const groups = groupContainers([container("lone", null, "exited"), container("db", "alpha-dev", "exited"), container("api", "mango")]);
+
+  assert.deepEqual(groups.map((group) => group.project), ["mango", "alpha-dev", null]);
+});
+
+test("lists running containers first inside a group", () => {
+  const groups = groupContainers([container("a-db", "mix", "exited"), container("z-web", "mix"), container("b-cache", "mix", "exited")]);
+
+  assert.deepEqual(groupNamed(groups, "mix").containers.map((item) => item.name), ["z-web", "a-db", "b-cache"]);
+});
+
+test("renders a group without a running container as an idle section labelled Stopped", () => {
+  const dockerRendering = readFileSync(new URL("../src/docker-rendering.ts", import.meta.url), "utf8");
+
+  assert.match(dockerRendering, /const idle = !groupHasRunningContainer\(group\)/);
+  assert.match(dockerRendering, /<section class="service-section\$\{idle \? " is-idle" : ""\}"/);
+  assert.match(dockerRendering, /\$\{renderGroupCount\(group\.containers\.length\)\}\$\{idle \? `<span class="section-state">Stopped<\/span>` : ""\}<\/h2>/);
+});
 
 test("offers compose down for a compose project with several containers", () => {
   const groups = groupContainers([container("db", "oasis26"), container("cache", "oasis26", "exited")]);

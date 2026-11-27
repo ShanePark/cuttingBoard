@@ -33,13 +33,20 @@ export function groupContainers(containers: readonly ContainerInfo[]): Container
     name: project ?? STANDALONE_GROUP_NAME,
     project,
     containers: items.sort((a, b) => Number(b.state === "running") - Number(a.state === "running") || a.name.localeCompare(b.name))
-  })).sort((a, b) => a.project === null ? 1 : b.project === null ? -1 : a.name.localeCompare(b.name));
+  })).sort((a, b) =>
+    Number(groupHasRunningContainer(b)) - Number(groupHasRunningContainer(a))
+    || (a.project === null ? 1 : b.project === null ? -1 : a.name.localeCompare(b.name)));
+}
+
+/** Groups with a running container sort first; the rest render as idle sections. */
+export function groupHasRunningContainer(group: ContainerGroup): boolean {
+  return group.containers.some((container) => container.state === "running");
 }
 
 /** Describes the group-level `docker compose down` button, or null when the group gets none. */
 export function composeDownControl(group: ContainerGroup, busy: boolean): ComposeDownControl | null {
   if (group.project === null || group.containers.length <= 1) return null;
-  const running = group.containers.some((container) => container.state === "running");
+  const running = groupHasRunningContainer(group);
   return {
     project: group.project,
     busy,

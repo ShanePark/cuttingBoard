@@ -9,6 +9,7 @@ import {
   composeDownStateClass,
   composeDownStatusText,
   groupContainers,
+  groupHasRunningContainer,
   type ComposeDownConsoleState,
   type ContainerGroup
 } from "./docker-groups";
@@ -109,11 +110,15 @@ export function renderDockerView(context: DockerRenderingContext): string {
     return `<div class="docker-view split-view"><div class="split-view-list">${context.emptyState("No containers found", context.containerListing.message ?? "Docker returned an empty list.")}</div>${consoleMarkup}</div>`;
   }
   const groups = groupContainers(context.containerListing.containers);
-  return `<div class="docker-view split-view"><div class="split-view-list"><div class="board">${groups.map((group) => `
-    <section class="service-section" data-tiles="${group.containers.length}" aria-labelledby="container-group-${h(encodeURIComponent(group.name))}">
-      <header class="section-header"><span class="section-accent accent-container"></span><h2 id="container-group-${h(encodeURIComponent(group.name))}">${context.renderGroupTitle(group.name, group.containers.length, "container-group-details", `data-group-name="${h(group.name)}"`)}${renderGroupCount(group.containers.length)}</h2>${renderComposeGroupActions(group, context)}</header>
+  return `<div class="docker-view split-view"><div class="split-view-list"><div class="board">${groups.map((group) => {
+    // Nothing in the group is running, so it recedes like an idle launch profile and says so in its header.
+    const idle = !groupHasRunningContainer(group);
+    return `
+    <section class="service-section${idle ? " is-idle" : ""}" data-tiles="${group.containers.length}" aria-labelledby="container-group-${h(encodeURIComponent(group.name))}">
+      <header class="section-header"><span class="section-accent accent-container"></span><h2 id="container-group-${h(encodeURIComponent(group.name))}">${context.renderGroupTitle(group.name, group.containers.length, "container-group-details", `data-group-name="${h(group.name)}"`)}${renderGroupCount(group.containers.length)}${idle ? `<span class="section-state">Stopped</span>` : ""}</h2>${renderComposeGroupActions(group, context)}</header>
       <div class="tile-grid">${group.containers.map((container, index) => renderContainerTile(container, index + 1, group.containers.length, true, context.tile)).join("")}</div>
-    </section>`).join("")}</div></div>${consoleMarkup}</div>`;
+    </section>`;
+  }).join("")}</div></div>${consoleMarkup}</div>`;
 }
 
 function renderComposeGroupActions(group: ContainerGroup, context: DockerRenderingContext): string {
