@@ -195,6 +195,34 @@ fn build_daemons_and_ide_helpers_are_noise() {
 }
 
 #[test]
+fn claude_code_sessions_are_noise() {
+    let native = classify(
+        "claude",
+        Some("/home/dev/.config/Claude/claude-code/2.1.330/d53a3f9aab93/claude"),
+        &[
+            "/home/dev/.config/Claude/claude-code/2.1.330/d53a3f9aab93/claude".into(),
+            "--output-format".into(),
+            "stream-json".into(),
+        ],
+        &[40_521],
+        Some(&project()),
+    );
+    assert_eq!(native.relevance, "noise");
+
+    let npm = classify(
+        "node",
+        Some("/usr/bin/node"),
+        &[
+            "node".into(),
+            "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js".into(),
+        ],
+        &[41_461],
+        Some(&project()),
+    );
+    assert_eq!(npm.relevance, "noise");
+}
+
+#[test]
 fn gradle_classpath_does_not_hide_the_application() {
     let project = project();
     let result = classify(

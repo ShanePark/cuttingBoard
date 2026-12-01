@@ -305,6 +305,7 @@ fn is_desktop_or_system_noise(identity: &[String], command: &str) -> bool {
         "1password",
         "bitwarden",
         "keepassxc",
+        "claude",
     ];
     const IDE_MARKERS: &[&str] = &[
         "com.intellij.idea.main",
@@ -312,6 +313,7 @@ fn is_desktop_or_system_noise(identity: &[String], command: &str) -> bool {
         "kotlincompiledaemon",
         "daemonmavencli",
         "org.mvndaemon.mvnd.daemon.server",
+        "@anthropic-ai/claude-code",
     ];
     identity
         .iter()
