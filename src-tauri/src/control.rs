@@ -25,6 +25,8 @@ const READINESS_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// app restart does not end it.
 const APP_GONE_GRACE: Duration = Duration::from_secs(5);
 const MAX_LOG_PATTERN_BYTES: usize = 1024;
+/// `services` scans listeners and asks Docker, which alone may take up to ten seconds.
+const SERVICES_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -70,6 +72,41 @@ pub(crate) enum ControlRequest {
         clear_expected_port: bool,
         #[serde(default)]
         clear_prepare: bool,
+        // Left out when unset so that an update without a rename keeps working against an older
+        // app.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_name: Option<String>,
+    },
+    Services {},
+    CreateProfile {
+        name: String,
+        project_root: String,
+        task_name: String,
+        cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        container: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_port: Option<u16>,
+    },
+    AddTask {
+        profile_id: String,
+        task_name: String,
+        cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        container: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_port: Option<u16>,
+    },
+    RemoveTask {
+        profile_id: String,
+        task_name: String,
+    },
+    DeleteProfile {
+        profile_id: String,
     },
     Start {
         profile_id: String,
@@ -136,8 +173,35 @@ impl ControlRequest {
             }
             Ok(())
         };
+        // A line break would let the rest of a saved value escape the log marker that carries it,
+        // and with it the log filter.
+        let validate_line = |name: &str, value: &str| {
+            if value.trim().is_empty() || value.contains(['\n', '\r']) {
+                Err(format!("{name} must be a single non-empty line."))
+            } else {
+                Ok(())
+            }
+        };
+        let validate_new_task = |cwd: &str,
+                                 command: &Option<String>,
+                                 container: &Option<String>,
+                                 expected_port: &Option<u16>| {
+            validate_line("cwd", cwd)?;
+            match (command, container) {
+                (Some(command), None) => validate_line("command", command)?,
+                (None, Some(container)) => validate_line("container", container)?,
+                (Some(_), Some(_)) => {
+                    return Err("command and container cannot be combined.".to_string())
+                }
+                (None, None) => return Err("A task needs a command or a container.".into()),
+            }
+            if *expected_port == Some(0) {
+                return Err("expected_port must be from 1 to 65535.".into());
+            }
+            Ok(())
+        };
         match self {
-            Self::List {} => Ok(()),
+            Self::List {} | Self::Services {} => Ok(()),
             Self::Status {
                 profile_id,
                 task_name,
@@ -203,6 +267,7 @@ impl ControlRequest {
                 expected_port,
                 clear_expected_port,
                 clear_prepare,
+                new_name,
             } => {
                 validate_task(profile_id, task_name)?;
                 if command.is_none()
@@ -210,16 +275,19 @@ impl ControlRequest {
                     && expected_port.is_none()
                     && !clear_expected_port
                     && !clear_prepare
+                    && new_name.is_none()
                 {
                     return Err("update requires at least one change.".into());
                 }
-                // A line break would let the rest of a saved value escape the log marker that
-                // carries it, and with it the log filter.
+                if let Some(new_name) = new_name {
+                    validate_line("new_name", new_name)?;
+                    if new_name.len() > 80 {
+                        return Err("new_name must contain 1 to 80 bytes.".into());
+                    }
+                }
                 for (name, value) in [("command", command), ("cwd", cwd)] {
-                    if value.as_deref().is_some_and(|value| {
-                        value.trim().is_empty() || value.contains(['\n', '\r'])
-                    }) {
-                        return Err(format!("{name} must be a single non-empty line."));
+                    if let Some(value) = value {
+                        validate_line(name, value)?;
                     }
                 }
                 if *expected_port == Some(0) {
@@ -227,6 +295,43 @@ impl ControlRequest {
                 }
                 if expected_port.is_some() && *clear_expected_port {
                     return Err("expected_port and clear_expected_port cannot be combined.".into());
+                }
+                Ok(())
+            }
+            Self::CreateProfile {
+                name,
+                project_root,
+                task_name,
+                cwd,
+                command,
+                container,
+                expected_port,
+            } => {
+                validate_line("name", name)?;
+                validate_line("project_root", project_root)?;
+                if task_name.trim().is_empty() || task_name.len() > 80 {
+                    return Err("task_name must contain 1 to 80 bytes.".into());
+                }
+                validate_new_task(cwd, command, container, expected_port)
+            }
+            Self::AddTask {
+                profile_id,
+                task_name,
+                cwd,
+                command,
+                container,
+                expected_port,
+            } => {
+                validate_task(profile_id, task_name)?;
+                validate_new_task(cwd, command, container, expected_port)
+            }
+            Self::RemoveTask {
+                profile_id,
+                task_name,
+            } => validate_task(profile_id, task_name),
+            Self::DeleteProfile { profile_id } => {
+                if profile_id.trim().is_empty() || profile_id.len() > 128 {
+                    return Err("profile_id must contain 1 to 128 bytes.".into());
                 }
                 Ok(())
             }
@@ -700,6 +805,7 @@ pub(crate) fn run_cli(command: ControlCommand) -> i32 {
             expected_port,
             clear_expected_port,
             clear_prepare,
+            new_name,
             timeout_seconds,
         } => run_action(
             ControlRequest::Update {
@@ -710,7 +816,77 @@ pub(crate) fn run_cli(command: ControlCommand) -> i32 {
                 expected_port,
                 clear_expected_port,
                 clear_prepare,
+                new_name,
             },
+            timeout_seconds,
+        ),
+        ControlCommand::Services => {
+            run_read_request_within(ControlRequest::Services {}, SERVICES_TIMEOUT)
+        }
+        ControlCommand::StartProfile {
+            profile_id,
+            timeout_seconds,
+        } => run_profile_action(profile_id, ProfileAction::Start, timeout_seconds),
+        ControlCommand::StopProfile {
+            profile_id,
+            timeout_seconds,
+        } => run_profile_action(profile_id, ProfileAction::Stop, timeout_seconds),
+        ControlCommand::CreateProfile {
+            name,
+            project_root,
+            task_name,
+            cwd,
+            command,
+            container,
+            expected_port,
+            timeout_seconds,
+        } => run_action(
+            ControlRequest::CreateProfile {
+                name,
+                project_root,
+                task_name,
+                cwd,
+                command,
+                container,
+                expected_port,
+            },
+            timeout_seconds,
+        ),
+        ControlCommand::AddTask {
+            profile_id,
+            task_name,
+            cwd,
+            command,
+            container,
+            expected_port,
+            timeout_seconds,
+        } => run_action(
+            ControlRequest::AddTask {
+                profile_id,
+                task_name,
+                cwd,
+                command,
+                container,
+                expected_port,
+            },
+            timeout_seconds,
+        ),
+        ControlCommand::RemoveTask {
+            profile_id,
+            task_name,
+            timeout_seconds,
+        } => run_action(
+            ControlRequest::RemoveTask {
+                profile_id,
+                task_name,
+            },
+            timeout_seconds,
+        ),
+        ControlCommand::DeleteProfile {
+            profile_id,
+            timeout_seconds,
+        } => run_action(
+            ControlRequest::DeleteProfile { profile_id },
             timeout_seconds,
         ),
         ControlCommand::Operation { operation_id } => {
@@ -766,13 +942,33 @@ pub(crate) fn print_invalid_cli_error(message: &str) -> i32 {
     EXIT_INVALID
 }
 
+/// How the client reaches the app: the real socket, or a test's own.
+#[cfg(unix)]
+type Transport<'a> =
+    dyn FnMut(&ControlRequest, Instant) -> Result<ControlResponse, ControlTransportError> + 'a;
+
 #[cfg(unix)]
 fn run_read_request(request: ControlRequest) -> i32 {
-    match send_request_with_deadline(&request, Instant::now() + IO_TIMEOUT) {
+    run_read_request_within(request, IO_TIMEOUT)
+}
+
+#[cfg(unix)]
+fn run_read_request_within(request: ControlRequest, timeout: Duration) -> i32 {
+    let (response, code) = query(&request, timeout, &mut send_request_with_deadline);
+    print_response(&response);
+    code
+}
+
+#[cfg(unix)]
+fn query(
+    request: &ControlRequest,
+    timeout: Duration,
+    send: &mut Transport<'_>,
+) -> (ControlResponse, i32) {
+    match send(request, Instant::now() + timeout) {
         Ok(response) => {
             let code = response_exit_code(&response);
-            print_response(&response);
-            code
+            (response, code)
         }
         Err(error) => {
             let code = if error.timed_out {
@@ -782,70 +978,88 @@ fn run_read_request(request: ControlRequest) -> i32 {
             } else {
                 "unavailable"
             };
-            print_response(&ControlResponse::error(code, error.message));
-            if code == "timeout" {
+            let exit = if code == "timeout" {
                 EXIT_TIMEOUT
             } else if code == "busy" {
                 EXIT_BUSY
             } else {
                 EXIT_UNAVAILABLE
-            }
+            };
+            (ControlResponse::error(code, error.message), exit)
         }
     }
 }
 
 #[cfg(unix)]
 fn run_action(request: ControlRequest, timeout_seconds: u32) -> i32 {
+    let (response, code) =
+        perform_action(&request, timeout_seconds, &mut send_request_with_deadline);
+    print_response(&response);
+    code
+}
+
+/// Sends an action and follows its operation until it completes or `timeout_seconds` pass. A
+/// timeout returns the last running snapshot of the operation with [`EXIT_TIMEOUT`].
+#[cfg(unix)]
+fn perform_action(
+    request: &ControlRequest,
+    timeout_seconds: u32,
+    send: &mut Transport<'_>,
+) -> (ControlResponse, i32) {
     let deadline = Instant::now() + Duration::from_secs(u64::from(timeout_seconds));
-    let mut response = match send_request_with_deadline(&request, deadline) {
+    let mut response = match send(request, deadline) {
         Ok(response) => response,
         Err(error) if error.acknowledgement_unknown => {
-            print_response(&ControlResponse::error(
-                "acknowledgement_unknown",
-                format!(
-                    "The request may have been accepted, but no response arrived: {}. Check task status before retrying.",
-                    error.message
+            return (
+                ControlResponse::error(
+                    "acknowledgement_unknown",
+                    format!(
+                        "The request may have been accepted, but no response arrived: {}. Check task status before retrying.",
+                        error.message
+                    ),
                 ),
-            ));
-            return EXIT_UNAVAILABLE;
+                EXIT_UNAVAILABLE,
+            );
         }
         Err(error) if error.busy => {
-            print_response(&ControlResponse::error("busy", error.message));
-            return EXIT_BUSY;
+            return (ControlResponse::error("busy", error.message), EXIT_BUSY);
         }
         Err(error) if error.timed_out => {
-            print_response(&ControlResponse::error("timeout", error.message));
-            return EXIT_TIMEOUT;
+            return (
+                ControlResponse::error("timeout", error.message),
+                EXIT_TIMEOUT,
+            );
         }
         Err(error) => {
-            print_response(&ControlResponse::error("unavailable", error.message));
-            return EXIT_UNAVAILABLE;
+            return (
+                ControlResponse::error("unavailable", error.message),
+                EXIT_UNAVAILABLE,
+            );
         }
     };
     if !response.ok || response.completed {
         let code = response_exit_code(&response);
-        print_response(&response);
-        return code;
+        return (response, code);
     }
     let Some(operation_id) = response.operation_id.clone() else {
-        print_response(&ControlResponse::error(
-            "action_failed",
-            "The server accepted the request without returning an operation ID.",
-        ));
-        return EXIT_ACTION_FAILED;
+        return (
+            ControlResponse::error(
+                "action_failed",
+                "The server accepted the request without returning an operation ID.",
+            ),
+            EXIT_ACTION_FAILED,
+        );
     };
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            print_response(&response);
-            return EXIT_TIMEOUT;
+            return (response, EXIT_TIMEOUT);
         }
         thread::sleep(OPERATION_POLL_INTERVAL.min(remaining));
         if Instant::now() >= deadline {
-            print_response(&response);
-            return EXIT_TIMEOUT;
+            return (response, EXIT_TIMEOUT);
         }
-        match send_request_with_deadline(
+        match send(
             &ControlRequest::Operation {
                 operation_id: operation_id.clone(),
             },
@@ -855,17 +1069,283 @@ fn run_action(request: ControlRequest, timeout_seconds: u32) -> i32 {
                 response = next;
                 if response.completed || !response.ok {
                     let code = response_exit_code(&response);
-                    print_response(&response);
-                    return code;
+                    return (response, code);
                 }
             }
             Err(_) if Instant::now() >= deadline => {
-                print_response(&response);
-                return EXIT_TIMEOUT;
+                return (response, EXIT_TIMEOUT);
             }
             Err(_) => continue,
         }
     }
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProfileAction {
+    Start,
+    Stop,
+}
+
+#[cfg(unix)]
+impl ProfileAction {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Stop => "stop",
+        }
+    }
+}
+
+#[cfg(unix)]
+/// One task of a profile-wide start or stop, decided from `list` before anything is sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PlannedTask {
+    name: String,
+    state: String,
+    attempt: bool,
+    /// Tasks of other profiles matched to the same outside process; see `shared_outside_process`.
+    shared_with: Vec<Value>,
+}
+
+#[cfg(unix)]
+/// Start goes through the tasks in saved order and leaves out those already active, as the app's
+/// Launch button does; a running task matched outside the app reports running too. Stop goes in
+/// reverse order and takes every active task, and those whose state is unknown, since per-task
+/// stop also stops a matched outside process.
+fn plan_profile_action(action: ProfileAction, tasks: &[(String, String)]) -> Vec<PlannedTask> {
+    let active = |state: &str| matches!(state, "starting" | "running" | "stopping" | "restarting");
+    let planned = tasks.iter().map(|(name, state)| PlannedTask {
+        name: name.clone(),
+        state: state.clone(),
+        attempt: match action {
+            ProfileAction::Start => !active(state),
+            ProfileAction::Stop => active(state) || state == "unknown",
+        },
+        shared_with: Vec::new(),
+    });
+    match action {
+        ProfileAction::Start => planned.collect(),
+        ProfileAction::Stop => planned.rev().collect(),
+    }
+}
+
+#[cfg(unix)]
+/// The tasks of other profiles that `list` reports on the same process as this task, when this
+/// task only matched that process outside the app. Profiles that point at the same service see the
+/// same process, and a profile-wide stop must not take down a service another profile also uses;
+/// a per-task stop still can. A process this task started itself is not shared this way.
+fn shared_outside_process(listed: &Value, profile_id: &str, task_name: &str) -> Vec<Value> {
+    let Some(profiles) = listed["profiles"].as_array() else {
+        return Vec::new();
+    };
+    let tasks_of = |profile: &Value| profile["tasks"].as_array().cloned().unwrap_or_default();
+    let Some(pid) = profiles
+        .iter()
+        .filter(|profile| profile["id"] == profile_id)
+        .flat_map(tasks_of)
+        .find(|task| task["name"] == task_name)
+        .and_then(|task| task["external_pid"].as_u64())
+    else {
+        return Vec::new();
+    };
+    profiles
+        .iter()
+        .filter(|profile| profile["id"] != profile_id)
+        .flat_map(|profile| {
+            tasks_of(profile)
+                .into_iter()
+                .filter(|task| {
+                    task["main_pid"].as_u64() == Some(pid)
+                        || task["external_pid"].as_u64() == Some(pid)
+                })
+                .map(
+                    |task| serde_json::json!({ "profile_id": profile["id"], "task": task["name"] }),
+                )
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+struct ProfileActionOutcome {
+    tasks: Vec<Value>,
+    /// The first problem, with the exit code it gets on its own.
+    problem: Option<(ControlError, i32)>,
+    timed_out: bool,
+}
+
+#[cfg(unix)]
+/// Runs the plan one task at a time, each to the end of its operation. A start stops at the first
+/// problem, because later tasks may depend on earlier ones; a stop attempts every task.
+fn run_profile_plan(
+    action: ProfileAction,
+    plan: Vec<PlannedTask>,
+    timeout_seconds: u32,
+    mut perform: impl FnMut(&str) -> (ControlResponse, i32),
+) -> ProfileActionOutcome {
+    let mut outcome = ProfileActionOutcome {
+        tasks: Vec::new(),
+        problem: None,
+        timed_out: false,
+    };
+    for task in plan {
+        let entry = |outcome: &str, state: &str| serde_json::json!({ "task": task.name, "outcome": outcome, "state": state });
+        if action == ProfileAction::Start && outcome.problem.is_some() {
+            outcome.tasks.push(entry("not_attempted", &task.state));
+            continue;
+        }
+        if !task.attempt {
+            let mut item = entry("skipped", &task.state);
+            if !task.shared_with.is_empty() {
+                item["reason"] = serde_json::json!("shared_process");
+                item["shared_with"] = serde_json::json!(task.shared_with);
+            }
+            outcome.tasks.push(item);
+            continue;
+        }
+        let (response, exit) = perform(&task.name);
+        let state = response
+            .result
+            .as_ref()
+            .and_then(|result| result.pointer("/task/state"))
+            .and_then(Value::as_str)
+            .unwrap_or(&task.state)
+            .to_owned();
+        let mut item = entry("", &state);
+        if let Some(operation_id) = &response.operation_id {
+            item["operation_id"] = serde_json::json!(operation_id);
+        }
+        if exit == 0 {
+            item["outcome"] = serde_json::json!(match action {
+                ProfileAction::Start => "started",
+                ProfileAction::Stop => "stopped",
+            });
+            outcome.tasks.push(item);
+            continue;
+        }
+        let error = match (exit, response.error) {
+            (_, Some(error)) => error,
+            (EXIT_TIMEOUT, None) => ControlError {
+                code: "timeout".into(),
+                message: format!(
+                    "The operation did not complete within {timeout_seconds} seconds. Nothing was cancelled; follow it with operation."
+                ),
+            },
+            (_, None) => ControlError {
+                code: "action_failed".into(),
+                message: "The task action failed.".into(),
+            },
+        };
+        // Nothing to stop: the unknown state was a task that is not running.
+        if action == ProfileAction::Stop && task.state == "unknown" && error.code == "not_running" {
+            item["outcome"] = serde_json::json!("skipped");
+            outcome.tasks.push(item);
+            continue;
+        }
+        let timed_out = exit == EXIT_TIMEOUT;
+        outcome.timed_out |= timed_out;
+        item["outcome"] = serde_json::json!(if timed_out { "timeout" } else { "failed" });
+        item["error"] = serde_json::json!({ "code": error.code, "message": error.message });
+        outcome.tasks.push(item);
+        outcome.problem.get_or_insert((error, exit));
+    }
+    outcome
+}
+
+#[cfg(unix)]
+fn run_profile_action(profile_id: String, action: ProfileAction, timeout_seconds: u32) -> i32 {
+    let (response, code) = profile_action(
+        &profile_id,
+        action,
+        timeout_seconds,
+        &mut send_request_with_deadline,
+    );
+    print_response(&response);
+    code
+}
+
+#[cfg(unix)]
+fn profile_action(
+    profile_id: &str,
+    action: ProfileAction,
+    timeout_seconds: u32,
+    send: &mut Transport<'_>,
+) -> (ControlResponse, i32) {
+    let (listed, code) = query(&ControlRequest::List {}, IO_TIMEOUT, send);
+    if code != 0 {
+        return (listed, code);
+    }
+    let listed = listed.result.unwrap_or(Value::Null);
+    let Some(profile) = listed["profiles"]
+        .as_array()
+        .and_then(|profiles| profiles.iter().find(|profile| profile["id"] == profile_id))
+    else {
+        return (
+            ControlResponse::error("unknown_profile", "The launch profile does not exist."),
+            EXIT_NOT_FOUND,
+        );
+    };
+    let tasks = profile["tasks"]
+        .as_array()
+        .map(|tasks| {
+            tasks
+                .iter()
+                .filter_map(|task| {
+                    Some((
+                        task["name"].as_str()?.to_owned(),
+                        task["state"].as_str().unwrap_or("unknown").to_owned(),
+                    ))
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let mut plan = plan_profile_action(action, &tasks);
+    if action == ProfileAction::Stop {
+        for task in plan.iter_mut().filter(|task| task.attempt) {
+            task.shared_with = shared_outside_process(&listed, profile_id, &task.name);
+            task.attempt = task.shared_with.is_empty();
+        }
+    }
+    let outcome = run_profile_plan(action, plan, timeout_seconds, |task_name| {
+        let request = match action {
+            ProfileAction::Start => ControlRequest::Start {
+                profile_id: profile_id.into(),
+                task_name: task_name.into(),
+            },
+            ProfileAction::Stop => ControlRequest::Stop {
+                profile_id: profile_id.into(),
+                task_name: task_name.into(),
+            },
+        };
+        perform_action(&request, timeout_seconds, send)
+    });
+    profile_action_response(action, profile, &listed, outcome)
+}
+
+#[cfg(unix)]
+fn profile_action_response(
+    action: ProfileAction,
+    profile: &Value,
+    listed: &Value,
+    outcome: ProfileActionOutcome,
+) -> (ControlResponse, i32) {
+    let code = outcome.problem.as_ref().map_or(0, |(_, code)| *code);
+    let response = ControlResponse {
+        ok: outcome.problem.is_none(),
+        accepted: true,
+        completed: !outcome.timed_out,
+        operation_id: None,
+        result: Some(serde_json::json!({
+            "action": action.as_str(),
+            "profile": { "id": profile["id"], "name": profile["name"] },
+            "tasks": outcome.tasks,
+            "snapshot_stale": listed["snapshot_stale"],
+            "refresh_error": listed["refresh_error"]
+        })),
+        error: outcome.problem.map(|(error, _)| error),
+    };
+    (response, code)
 }
 
 #[cfg(unix)]
@@ -1391,6 +1871,26 @@ pub(crate) mod test_client {
         (response, code)
     }
 
+    /// A profile-wide `start` (or `stop` when `start` is false) as the CLI runs it.
+    pub(crate) fn profile_action(
+        path: &Path,
+        profile_id: &str,
+        start: bool,
+        timeout_seconds: u32,
+    ) -> (ControlResponse, i32) {
+        let action = if start {
+            ProfileAction::Start
+        } else {
+            ProfileAction::Stop
+        };
+        super::profile_action(
+            profile_id,
+            action,
+            timeout_seconds,
+            &mut |request, deadline| send_request_at(path, request, deadline),
+        )
+    }
+
     pub(crate) fn wait(
         path: &Path,
         request: &ControlRequest,
@@ -1411,6 +1911,10 @@ mod tests {
         start_server_at, wait_for_poll, wait_for_readiness, ControlError, ControlRequest,
         ControlResponse, ControlTransportError, EXIT_ACTION_FAILED, EXIT_INVALID, EXIT_TIMEOUT,
         EXIT_UNAVAILABLE, MAX_REQUEST_BYTES,
+    };
+    use super::{
+        plan_profile_action, profile_action_response, run_profile_plan, shared_outside_process,
+        PlannedTask, ProfileAction, EXIT_BUSY,
     };
     use serde_json::json;
     use std::{
@@ -1889,6 +2393,7 @@ mod tests {
                 expected_port: port,
                 clear_expected_port: clear_port,
                 clear_prepare: false,
+                new_name: None,
             }
             .validate()
         };
@@ -1912,6 +2417,253 @@ mod tests {
         assert!(wait("Started App").is_ok());
         assert!(wait("  ").is_err());
         assert!(wait(&"x".repeat(1025)).is_err());
+    }
+
+    #[test]
+    fn a_new_task_needs_exactly_one_of_command_and_container() {
+        let add = |command: Option<&str>, container: Option<&str>, port: Option<u16>| {
+            ControlRequest::AddTask {
+                profile_id: "p".into(),
+                task_name: "api".into(),
+                cwd: ".".into(),
+                command: command.map(str::to_owned),
+                container: container.map(str::to_owned),
+                expected_port: port,
+            }
+            .validate()
+        };
+        assert!(add(Some("run"), None, Some(80)).is_ok());
+        assert!(add(None, Some("app-db"), None).is_ok());
+        assert!(add(None, None, None).is_err());
+        assert!(add(Some("run"), Some("app-db"), None).is_err());
+        assert!(add(Some("a\nb"), None, None).is_err());
+        assert!(add(None, Some(" "), None).is_err());
+        assert!(add(Some("run"), None, Some(0)).is_err());
+
+        let create = |name: &str, project_root: &str, cwd: &str| {
+            ControlRequest::CreateProfile {
+                name: name.into(),
+                project_root: project_root.into(),
+                task_name: "api".into(),
+                cwd: cwd.into(),
+                command: Some("run".into()),
+                container: None,
+                expected_port: None,
+            }
+            .validate()
+        };
+        assert!(create("Shop", "/work/shop", ".").is_ok());
+        assert!(create(" ", "/work/shop", ".").is_err());
+        assert!(create("Shop", "", ".").is_err());
+        assert!(create("Shop", "/work/shop", "a\rb").is_err());
+    }
+
+    #[test]
+    fn profile_stop_leaves_an_outside_process_another_profile_also_matches() {
+        let listed = json!({ "profiles": [
+            { "id": "dataon", "tasks": [
+                { "name": "adm", "main_pid": 10, "external_pid": 10 },
+                { "name": "own", "main_pid": 30, "external_pid": null },
+                { "name": "alone", "main_pid": 40, "external_pid": 40 }
+            ] },
+            { "id": "idr", "tasks": [
+                { "name": "adm", "main_pid": 10, "external_pid": 10 },
+                { "name": "own-elsewhere", "main_pid": 30, "external_pid": 30 }
+            ] }
+        ] });
+        assert_eq!(
+            shared_outside_process(&listed, "dataon", "adm"),
+            [json!({ "profile_id": "idr", "task": "adm" })]
+        );
+        // A process the task started itself is its own to stop, whoever else matches it.
+        assert!(shared_outside_process(&listed, "dataon", "own").is_empty());
+        assert!(shared_outside_process(&listed, "dataon", "alone").is_empty());
+        assert_eq!(
+            shared_outside_process(&listed, "idr", "own-elsewhere"),
+            [json!({ "profile_id": "dataon", "task": "own" })]
+        );
+
+        let mut plan = plan_profile_action(ProfileAction::Stop, &tasks(&[("adm", "running")]));
+        plan[0].shared_with = shared_outside_process(&listed, "dataon", "adm");
+        plan[0].attempt = false;
+        let outcome = run_profile_plan(ProfileAction::Stop, plan, 30, |_| {
+            panic!("a shared process must not be stopped")
+        });
+        assert!(outcome.problem.is_none());
+        assert_eq!(outcome.tasks[0]["outcome"], "skipped");
+        assert_eq!(outcome.tasks[0]["reason"], "shared_process");
+        assert_eq!(outcome.tasks[0]["shared_with"][0]["profile_id"], "idr");
+    }
+
+    fn tasks(states: &[(&str, &str)]) -> Vec<(String, String)> {
+        states
+            .iter()
+            .map(|(name, state)| (name.to_string(), state.to_string()))
+            .collect()
+    }
+
+    fn attempted(plan: &[PlannedTask]) -> Vec<&str> {
+        plan.iter()
+            .filter(|task| task.attempt)
+            .map(|task| task.name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn profile_start_skips_active_tasks_and_stop_goes_in_reverse() {
+        let profile = tasks(&[
+            ("db", "running"),
+            ("api", "stopped"),
+            ("worker", "failed"),
+            ("web", "starting"),
+            ("cron", "unknown"),
+            ("mail", "stopping"),
+        ]);
+        let start = plan_profile_action(ProfileAction::Start, &profile);
+        let order = start
+            .iter()
+            .map(|task| task.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(order, ["db", "api", "worker", "web", "cron", "mail"]);
+        assert_eq!(attempted(&start), ["api", "worker", "cron"]);
+
+        let stop = plan_profile_action(ProfileAction::Stop, &profile);
+        let order = stop
+            .iter()
+            .map(|task| task.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(order, ["mail", "cron", "web", "worker", "api", "db"]);
+        assert_eq!(attempted(&stop), ["mail", "cron", "web", "db"]);
+    }
+
+    fn operation_done(state: &str) -> (ControlResponse, i32) {
+        let mut done = response(json!({ "task": { "state": state } }));
+        done.operation_id = Some("op-1".into());
+        (done, 0)
+    }
+
+    #[test]
+    fn profile_start_stops_at_the_first_problem() {
+        let plan = plan_profile_action(
+            ProfileAction::Start,
+            &tasks(&[
+                ("db", "running"),
+                ("api", "stopped"),
+                ("web", "stopped"),
+                ("worker", "stopped"),
+            ]),
+        );
+        let mut sent = Vec::new();
+        let outcome = run_profile_plan(ProfileAction::Start, plan, 30, |task| {
+            sent.push(task.to_owned());
+            match task {
+                "api" => operation_done("running"),
+                _ => (failed("port_in_use"), EXIT_ACTION_FAILED),
+            }
+        });
+        assert_eq!(sent, ["api", "web"]);
+        let outcomes = outcome
+            .tasks
+            .iter()
+            .map(|task| task["outcome"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(outcomes, ["skipped", "started", "failed", "not_attempted"]);
+        assert_eq!(outcome.tasks[1]["operation_id"], "op-1");
+        assert_eq!(outcome.tasks[2]["error"]["code"], "port_in_use");
+
+        let (summary, exit) = profile_action_response(
+            ProfileAction::Start,
+            &json!({ "id": "p" }),
+            &json!({}),
+            outcome,
+        );
+        assert_eq!(exit, EXIT_ACTION_FAILED);
+        assert!(!summary.ok);
+        assert!(summary.completed);
+        assert_eq!(summary.error.unwrap().code, "port_in_use");
+        assert_eq!(summary.result.unwrap()["action"], "start");
+    }
+
+    #[test]
+    fn profile_stop_attempts_every_task_and_reports_the_first_problem() {
+        let plan = plan_profile_action(
+            ProfileAction::Stop,
+            &tasks(&[
+                ("db", "running"),
+                ("api", "unknown"),
+                ("web", "running"),
+                ("worker", "restarting"),
+            ]),
+        );
+        let mut sent = Vec::new();
+        let outcome = run_profile_plan(ProfileAction::Stop, plan, 30, |task| {
+            sent.push(task.to_owned());
+            match task {
+                "worker" => (failed("busy"), EXIT_BUSY),
+                "api" => (failed("not_running"), EXIT_ACTION_FAILED),
+                "web" => {
+                    let mut running = response(json!({ "task": { "state": "stopping" } }));
+                    running.completed = false;
+                    (running, EXIT_TIMEOUT)
+                }
+                _ => operation_done("stopped"),
+            }
+        });
+        assert_eq!(sent, ["worker", "web", "api", "db"]);
+        let outcomes = outcome
+            .tasks
+            .iter()
+            .map(|task| task["outcome"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(outcomes, ["failed", "timeout", "skipped", "stopped"]);
+        assert_eq!(outcome.tasks[1]["error"]["code"], "timeout");
+        assert_eq!(outcome.tasks[3]["state"], "stopped");
+
+        let (summary, exit) = profile_action_response(
+            ProfileAction::Stop,
+            &json!({ "id": "p" }),
+            &json!({}),
+            outcome,
+        );
+        assert_eq!(exit, EXIT_BUSY);
+        assert!(!summary.completed);
+        assert_eq!(summary.error.unwrap().code, "busy");
+    }
+
+    #[test]
+    fn a_profile_with_nothing_to_do_succeeds() {
+        let plan = plan_profile_action(ProfileAction::Stop, &tasks(&[("api", "stopped")]));
+        let outcome = run_profile_plan(ProfileAction::Stop, plan, 30, |_| unreachable!());
+        let (summary, exit) = profile_action_response(
+            ProfileAction::Stop,
+            &json!({ "id": "p" }),
+            &json!({}),
+            outcome,
+        );
+        assert_eq!(exit, 0);
+        assert!(summary.ok && summary.error.is_none());
+        assert_eq!(summary.result.unwrap()["tasks"][0]["outcome"], "skipped");
+    }
+
+    #[test]
+    fn a_rename_is_validated_and_left_out_when_unset() {
+        let update = |new_name: Option<&str>| ControlRequest::Update {
+            profile_id: "p".into(),
+            task_name: "api".into(),
+            command: None,
+            cwd: None,
+            expected_port: None,
+            clear_expected_port: false,
+            clear_prepare: false,
+            new_name: new_name.map(str::to_owned),
+        };
+        assert!(update(Some("web")).validate().is_ok());
+        assert!(update(Some(" ")).validate().is_err());
+        assert!(update(Some("a\nb")).validate().is_err());
+        assert!(update(Some(&"x".repeat(81))).validate().is_err());
+        assert!(update(None).validate().is_err());
+        let plain = serde_json::to_value(update(None)).unwrap();
+        assert!(plain.get("new_name").is_none());
     }
 
     #[test]

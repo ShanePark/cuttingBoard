@@ -43,6 +43,44 @@ pub(crate) enum ControlCommand {
         expected_port: Option<u16>,
         clear_expected_port: bool,
         clear_prepare: bool,
+        new_name: Option<String>,
+        timeout_seconds: u32,
+    },
+    Services,
+    StartProfile {
+        profile_id: String,
+        timeout_seconds: u32,
+    },
+    StopProfile {
+        profile_id: String,
+        timeout_seconds: u32,
+    },
+    CreateProfile {
+        name: String,
+        project_root: String,
+        task_name: String,
+        cwd: String,
+        command: Option<String>,
+        container: Option<String>,
+        expected_port: Option<u16>,
+        timeout_seconds: u32,
+    },
+    AddTask {
+        profile_id: String,
+        task_name: String,
+        cwd: String,
+        command: Option<String>,
+        container: Option<String>,
+        expected_port: Option<u16>,
+        timeout_seconds: u32,
+    },
+    RemoveTask {
+        profile_id: String,
+        task_name: String,
+        timeout_seconds: u32,
+    },
+    DeleteProfile {
+        profile_id: String,
         timeout_seconds: u32,
     },
     Start {
@@ -145,6 +183,10 @@ where
         ensure_no_more(arguments)?;
         return Ok(ControlCommand::List);
     }
+    if command == "services" {
+        ensure_no_more(arguments)?;
+        return Ok(ControlCommand::Services);
+    }
     if command == "operation" {
         let operation_id = arguments
             .next()
@@ -171,6 +213,11 @@ where
     let mut expected_port = None;
     let mut clear_expected_port = false;
     let mut clear_prepare = false;
+    let mut name_flag = None;
+    let mut project_root = None;
+    let mut container = None;
+    let edits_task = matches!(command.as_str(), "update" | "create-profile" | "add-task");
+    let creates_task = matches!(command.as_str(), "create-profile" | "add-task");
     let mut timeout_seconds = if command == "wait" {
         DEFAULT_WAIT_TIMEOUT_SECONDS
     } else {
@@ -183,7 +230,7 @@ where
             return Ok(ControlCommand::Help);
         }
         let value = match flag.as_str() {
-            "--profile" => arguments
+            "--profile" if command != "create-profile" => arguments
                 .next()
                 .ok_or_else(|| "--profile requires an ID".to_string())?,
             "--task" => arguments
@@ -226,15 +273,27 @@ where
                 set_text_option(&mut log_pattern, "--log-pattern", arguments.next())?;
                 continue;
             }
-            "--command" if command == "update" => {
+            "--command" if edits_task => {
                 set_text_option(&mut new_command, "--command", arguments.next())?;
                 continue;
             }
-            "--cwd" if command == "update" => {
+            "--cwd" if edits_task => {
                 set_text_option(&mut new_cwd, "--cwd", arguments.next())?;
                 continue;
             }
-            "--expected-port" if command == "update" => {
+            "--container" if creates_task => {
+                set_text_option(&mut container, "--container", arguments.next())?;
+                continue;
+            }
+            "--name" if matches!(command.as_str(), "create-profile" | "update") => {
+                set_text_option(&mut name_flag, "--name", arguments.next())?;
+                continue;
+            }
+            "--project-root" if command == "create-profile" => {
+                set_text_option(&mut project_root, "--project-root", arguments.next())?;
+                continue;
+            }
+            "--expected-port" if edits_task => {
                 if expected_port.is_some() {
                     return Err("--expected-port may be provided only once.".into());
                 }
@@ -259,7 +318,15 @@ where
             "--timeout-seconds"
                 if matches!(
                     command.as_str(),
-                    "start" | "stop" | "restart" | "wait" | "update"
+                    "start"
+                        | "stop"
+                        | "restart"
+                        | "wait"
+                        | "update"
+                        | "create-profile"
+                        | "add-task"
+                        | "remove-task"
+                        | "delete-profile"
                 ) =>
             {
                 if timeout_was_set {
@@ -295,10 +362,89 @@ where
         }
     }
 
+    if creates_task {
+        let task_name =
+            task_name.ok_or_else(|| format!("control {command} requires --task <NAME>"))?;
+        let cwd = new_cwd.ok_or_else(|| format!("control {command} requires --cwd <PATH>"))?;
+        match (&new_command, &container) {
+            (Some(_), Some(_)) => {
+                return Err("--command and --container cannot be combined.".into());
+            }
+            (None, None) => {
+                return Err(format!(
+                    "control {command} requires --command <S> or --container <NAME>"
+                ));
+            }
+            _ => {}
+        }
+        if command == "add-task" {
+            let profile_id =
+                profile_id.ok_or_else(|| "control add-task requires --profile <ID>".to_string())?;
+            return Ok(ControlCommand::AddTask {
+                profile_id,
+                task_name,
+                cwd,
+                command: new_command,
+                container,
+                expected_port,
+                timeout_seconds,
+            });
+        }
+        let name =
+            name_flag.ok_or_else(|| "control create-profile requires --name <NAME>".to_string())?;
+        let project_root = project_root
+            .ok_or_else(|| "control create-profile requires --project-root <PATH>".to_string())?;
+        return Ok(ControlCommand::CreateProfile {
+            name,
+            project_root,
+            task_name,
+            cwd,
+            command: new_command,
+            container,
+            expected_port,
+            timeout_seconds,
+        });
+    }
+
+    if command == "delete-profile" {
+        let profile_id = profile_id
+            .ok_or_else(|| "control delete-profile requires --profile <ID>".to_string())?;
+        if task_name.is_some() {
+            return Err(
+                "control delete-profile takes no --task; use remove-task for one task.".into(),
+            );
+        }
+        return Ok(ControlCommand::DeleteProfile {
+            profile_id,
+            timeout_seconds,
+        });
+    }
+
     match command.as_str() {
-        "status" | "logs" | "start" | "stop" | "restart" | "wait" | "show" | "update" => {
+        "status" | "logs" | "start" | "stop" | "restart" | "wait" | "show" | "update"
+        | "remove-task" => {
             let profile_id =
                 profile_id.ok_or_else(|| format!("control {command} requires --profile <ID>"))?;
+            if task_name.is_none() {
+                match command.as_str() {
+                    "start" => {
+                        return Ok(ControlCommand::StartProfile {
+                            profile_id,
+                            timeout_seconds,
+                        })
+                    }
+                    "stop" => {
+                        return Ok(ControlCommand::StopProfile {
+                            profile_id,
+                            timeout_seconds,
+                        })
+                    }
+                    "restart" => {
+                        return Err("control restart requires --task <NAME>; only start and stop act on a whole profile.".into())
+                    }
+                    _ => {}
+                }
+            }
             let task_name =
                 task_name.ok_or_else(|| format!("control {command} requires --task <NAME>"))?;
             Ok(match command.as_str() {
@@ -327,6 +473,11 @@ where
                     profile_id,
                     task_name,
                 },
+                "remove-task" => ControlCommand::RemoveTask {
+                    profile_id,
+                    task_name,
+                    timeout_seconds,
+                },
                 "update" => {
                     if expected_port.is_some() && clear_expected_port {
                         return Err(
@@ -338,6 +489,7 @@ where
                         && expected_port.is_none()
                         && !clear_expected_port
                         && !clear_prepare
+                        && name_flag.is_none()
                     {
                         return Err("control update requires at least one change.".into());
                     }
@@ -349,6 +501,7 @@ where
                         expected_port,
                         clear_expected_port,
                         clear_prepare,
+                        new_name: name_flag,
                         timeout_seconds,
                     }
                 }
@@ -489,6 +642,15 @@ mod tests {
             "control logs",
             "control show",
             "control update",
+            "control create-profile",
+            "control add-task",
+            "control remove-task --profile <ID> --task <NAME> [--timeout-seconds N]",
+            "control delete-profile --profile <ID> [--timeout-seconds N]",
+            "last_task",
+            "control services",
+            "control start|stop --profile <ID> [--timeout-seconds N]",
+            "--name <NEW>",
+            "not_attempted",
             "control operation",
             "--lines",
             "--max-bytes",
@@ -501,6 +663,11 @@ mod tests {
             "--expected-port",
             "--clear-expected-port",
             "--clear-prepare",
+            "--name",
+            "--project-root",
+            "--container",
+            "profile_exists",
+            "task_exists",
         ] {
             assert!(CONTROL_HELP.contains(expected), "{expected}");
         }
@@ -663,6 +830,7 @@ mod tests {
                 expected_port: Some(65535),
                 clear_expected_port: false,
                 clear_prepare: true,
+                new_name: None,
                 timeout_seconds: 9,
             }
         );
@@ -688,9 +856,348 @@ mod tests {
     }
 
     #[test]
+    fn parses_create_profile_and_add_task_with_one_launch_source() {
+        let parse = |arguments: &[&str]| {
+            parse_cli_from(arguments.iter().map(|argument| argument.to_string()))
+                .map(|options| options.control.unwrap())
+        };
+        assert_eq!(
+            parse(&[
+                "control",
+                "create-profile",
+                "--name",
+                "Shop",
+                "--project-root",
+                "/work/shop",
+                "--task",
+                "api",
+                "--cwd",
+                "backend",
+                "--command",
+                "./gradlew bootRun",
+                "--expected-port",
+                "8080",
+                "--timeout-seconds",
+                "9",
+            ])
+            .unwrap(),
+            ControlCommand::CreateProfile {
+                name: "Shop".into(),
+                project_root: "/work/shop".into(),
+                task_name: "api".into(),
+                cwd: "backend".into(),
+                command: Some("./gradlew bootRun".into()),
+                container: None,
+                expected_port: Some(8080),
+                timeout_seconds: 9,
+            }
+        );
+        assert_eq!(
+            parse(&[
+                "control",
+                "add-task",
+                "--profile",
+                "p1",
+                "--task",
+                "db",
+                "--cwd",
+                ".",
+                "--container",
+                "shop-db",
+            ])
+            .unwrap(),
+            ControlCommand::AddTask {
+                profile_id: "p1".into(),
+                task_name: "db".into(),
+                cwd: ".".into(),
+                command: None,
+                container: Some("shop-db".into()),
+                expected_port: None,
+                timeout_seconds: 30,
+            }
+        );
+
+        let add = |extra: &[&str]| {
+            let mut arguments = vec!["control", "add-task", "--profile", "p1", "--task", "db"];
+            arguments.extend(extra);
+            parse(&arguments)
+        };
+        for invalid in [
+            &["--cwd", "."][..],
+            &["--cwd", ".", "--command", "run", "--container", "shop-db"],
+            &["--command", "run"],
+            &["--cwd", ".", "--command", "run", "--expected-port", "0"],
+            &["--cwd", ".", "--command", "run", "--clear-prepare"],
+            &["--cwd", ".", "--command", "run", "--name", "Shop"],
+        ] {
+            assert!(add(invalid).is_err(), "{invalid:?}");
+        }
+        assert!(parse(&[
+            "control",
+            "add-task",
+            "--task",
+            "db",
+            "--cwd",
+            ".",
+            "--command",
+            "run"
+        ])
+        .is_err());
+
+        let create = |extra: &[&str]| {
+            let mut arguments = vec![
+                "control",
+                "create-profile",
+                "--task",
+                "api",
+                "--cwd",
+                ".",
+                "--command",
+                "run",
+            ];
+            arguments.extend(extra);
+            parse(&arguments)
+        };
+        assert!(create(&["--name", "Shop", "--project-root", "/w"]).is_ok());
+        for invalid in [
+            &["--project-root", "/w"][..],
+            &["--name", "Shop"],
+            &["--name", "Shop", "--project-root", "/w", "--profile", "p1"],
+            &[
+                "--name",
+                "Shop",
+                "--project-root",
+                "/w",
+                "--container",
+                "db",
+            ],
+        ] {
+            assert!(create(invalid).is_err(), "{invalid:?}");
+        }
+        assert!(parse(&[
+            "control",
+            "update",
+            "--profile",
+            "p1",
+            "--task",
+            "api",
+            "--container",
+            "db"
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn parses_profile_start_stop_services_and_rename() {
+        let parse = |arguments: &[&str]| {
+            parse_cli_from(arguments.iter().map(|argument| argument.to_string()))
+                .map(|options| options.control.unwrap())
+        };
+        assert_eq!(
+            parse(&["control", "start", "--profile", "p1"]).unwrap(),
+            ControlCommand::StartProfile {
+                profile_id: "p1".into(),
+                timeout_seconds: 30,
+            }
+        );
+        assert_eq!(
+            parse(&[
+                "control",
+                "stop",
+                "--profile",
+                "p1",
+                "--timeout-seconds",
+                "90"
+            ])
+            .unwrap(),
+            ControlCommand::StopProfile {
+                profile_id: "p1".into(),
+                timeout_seconds: 90,
+            }
+        );
+        let restart = parse(&["control", "restart", "--profile", "p1"]).unwrap_err();
+        assert!(restart.contains("requires --task"), "{restart}");
+        assert!(parse(&["control", "start"]).is_err());
+        assert!(parse(&["control", "status", "--profile", "p1"]).is_err());
+
+        assert_eq!(
+            parse(&["control", "services"]).unwrap(),
+            ControlCommand::Services
+        );
+        assert!(parse(&["control", "services", "--profile", "p1"]).is_err());
+
+        assert!(matches!(
+            parse(&["control", "update", "--profile", "p1", "--task", "api", "--name", "web"])
+                .unwrap(),
+            ControlCommand::Update {
+                new_name: Some(name),
+                command: None,
+                ..
+            } if name == "web"
+        ));
+        for invalid in [&["--name", " "][..], &["--name", "a", "--name", "b"]] {
+            let mut arguments = vec!["control", "update", "--profile", "p1", "--task", "api"];
+            arguments.extend(invalid);
+            assert!(parse(&arguments).is_err(), "{invalid:?}");
+        }
+        assert!(parse(&[
+            "control",
+            "show",
+            "--profile",
+            "p1",
+            "--task",
+            "api",
+            "--name",
+            "x"
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn parses_delete_profile() {
+        let parse = |arguments: &[&str]| {
+            parse_cli_from(arguments.iter().map(|argument| argument.to_string()))
+                .map(|options| options.control.unwrap())
+        };
+        assert_eq!(
+            parse(&["control", "delete-profile", "--profile", "p1"]).unwrap(),
+            ControlCommand::DeleteProfile {
+                profile_id: "p1".into(),
+                timeout_seconds: 30,
+            }
+        );
+        assert_eq!(
+            parse(&[
+                "control",
+                "delete-profile",
+                "--timeout-seconds",
+                "60",
+                "--profile",
+                "p1"
+            ])
+            .unwrap(),
+            ControlCommand::DeleteProfile {
+                profile_id: "p1".into(),
+                timeout_seconds: 60,
+            }
+        );
+        for invalid in [
+            &["control", "delete-profile"][..],
+            &["control", "delete-profile", "--profile", " "],
+            &[
+                "control",
+                "delete-profile",
+                "--profile",
+                "p1",
+                "--task",
+                "api",
+            ],
+            &[
+                "control",
+                "delete-profile",
+                "--profile",
+                "p1",
+                "--name",
+                "x",
+            ],
+            &[
+                "control",
+                "delete-profile",
+                "--profile",
+                "p1",
+                "--profile",
+                "p2",
+            ],
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn parses_remove_task() {
+        let parse = |arguments: &[&str]| {
+            parse_cli_from(arguments.iter().map(|argument| argument.to_string()))
+                .map(|options| options.control.unwrap())
+        };
+        assert_eq!(
+            parse(&["control", "remove-task", "--profile", "p1", "--task", "api"]).unwrap(),
+            ControlCommand::RemoveTask {
+                profile_id: "p1".into(),
+                task_name: "api".into(),
+                timeout_seconds: 30,
+            }
+        );
+        assert_eq!(
+            parse(&[
+                "control",
+                "remove-task",
+                "--task",
+                "api",
+                "--profile",
+                "p1",
+                "--timeout-seconds",
+                "60"
+            ])
+            .unwrap(),
+            ControlCommand::RemoveTask {
+                profile_id: "p1".into(),
+                task_name: "api".into(),
+                timeout_seconds: 60,
+            }
+        );
+        for invalid in [
+            &["control", "remove-task", "--profile", "p1"][..],
+            &["control", "remove-task", "--task", "api"],
+            &["control", "remove-task", "--profile", "p1", "--task", " "],
+            &[
+                "control",
+                "remove-task",
+                "--profile",
+                "p1",
+                "--task",
+                "a",
+                "--task",
+                "b",
+            ],
+            &[
+                "control",
+                "remove-task",
+                "--profile",
+                "p1",
+                "--task",
+                "api",
+                "--name",
+                "x",
+            ],
+            &[
+                "control",
+                "remove-task",
+                "--profile",
+                "p1",
+                "--task",
+                "api",
+                "--command",
+                "x",
+            ],
+            &[
+                "control",
+                "remove-task",
+                "--profile",
+                "p1",
+                "--task",
+                "api",
+                "--timeout-seconds",
+                "0",
+            ],
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid:?}");
+        }
+    }
+
+    #[test]
     fn rejects_invalid_or_unbounded_control_arguments() {
         for arguments in [
-            vec!["control", "start", "--profile", "p1"],
+            vec!["control", "restart", "--profile", "p1"],
             vec![
                 "control",
                 "restart",

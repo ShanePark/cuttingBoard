@@ -2,8 +2,8 @@ use crate::{
     control::{ControlError, ControlRequest, ControlResponse},
     launch::containers::ContainerError,
     models::{
-        now_epoch, ContainerDetail, LaunchProfile, LaunchTask, ManagedTaskSnapshot,
-        PrepareProgress, PrepareState, TaskRequest,
+        now_epoch, ContainerDetail, ContainerInfo, LaunchProfile, LaunchTask, ManagedTaskSnapshot,
+        PrepareProgress, PrepareState, ServiceSnapshot, TaskRequest,
     },
     AppState,
 };
@@ -28,6 +28,10 @@ const LISTENER_START_SKEW_SECS: u64 = 2;
 const READINESS_SCAN_MAX_AGE_SECS: u64 = 5;
 const LOG_MARKER_PREFIX: &str = "=== Cutting Board ";
 const LOG_START_MARKER_PREFIX: &str = "=== Cutting Board start ";
+/// Logs, the last operation and the state of a finished run are all kept by task name.
+const RENAME_WARNING: &str = "Logs are kept per task name, so the output and build history of earlier runs stay under the old name; logs, logs --prepare and last_operation start empty under the new name.";
+const PREPARE_PATH_WARNING: &str =
+    "This task takes the prepare path, so its saved command is not run verbatim.";
 
 /// A failed task action. Container failures stay typed so they are never classified by matching
 /// words in a message, where a container named `maven-db` would read as a Maven failure.
@@ -515,6 +519,18 @@ impl ControlState {
         inner.operations.get(id).map(|record| record.view.clone())
     }
 
+    /// Drops the cached status and last operation of a removed task, so that a task added later
+    /// under the same name starts without them. The operation records stay readable by ID.
+    pub(crate) fn forget_task(&self, profile_id: &str, task_name: &str) {
+        let key = task_key(profile_id, task_name);
+        if let Ok(mut inner) = self.0.lock() {
+            if !inner.in_flight.contains_key(&key) {
+                inner.last_operation_by_task.remove(&key);
+                inner.snapshots.remove(&key);
+            }
+        }
+    }
+
     fn is_in_flight(&self, profile_id: &str, task_name: &str) -> bool {
         self.0.lock().is_ok_and(|inner| {
             inner
@@ -537,6 +553,7 @@ impl ControlState {
 pub(crate) fn dispatch(state: &AppState, request: ControlRequest) -> ControlResponse {
     match request {
         ControlRequest::List {} => list(state),
+        ControlRequest::Services {} => services(state),
         ControlRequest::Status {
             profile_id,
             task_name,
@@ -572,6 +589,7 @@ pub(crate) fn dispatch(state: &AppState, request: ControlRequest) -> ControlResp
             expected_port,
             clear_expected_port,
             clear_prepare,
+            new_name,
         } => update(
             state,
             &profile_id,
@@ -582,8 +600,40 @@ pub(crate) fn dispatch(state: &AppState, request: ControlRequest) -> ControlResp
                 expected_port,
                 clear_expected_port,
                 clear_prepare,
+                name: new_name,
             },
         ),
+        ControlRequest::CreateProfile {
+            name,
+            project_root,
+            task_name,
+            cwd,
+            command,
+            container,
+            expected_port,
+        } => create_profile(
+            state,
+            &name,
+            &project_root,
+            new_task(&task_name, &cwd, command, container, expected_port),
+        ),
+        ControlRequest::AddTask {
+            profile_id,
+            task_name,
+            cwd,
+            command,
+            container,
+            expected_port,
+        } => add_task(
+            state,
+            &profile_id,
+            new_task(&task_name, &cwd, command, container, expected_port),
+        ),
+        ControlRequest::RemoveTask {
+            profile_id,
+            task_name,
+        } => remove_task(state, &profile_id, &task_name),
+        ControlRequest::DeleteProfile { profile_id } => delete_profile(state, &profile_id),
         ControlRequest::Start {
             profile_id,
             task_name,
@@ -639,6 +689,112 @@ fn list(state: &AppState) -> ControlResponse {
         "snapshot_stale": snapshot_stale,
         "refresh_error": refresh_error
     }))
+}
+
+/// What the app detects now: listening processes and Docker containers. Like `list`, it never
+/// includes command lines, arguments, working directories, environment values or log text.
+fn services(state: &AppState) -> ControlResponse {
+    let profiles = match crate::control_profiles(state) {
+        Ok(profiles) => profiles,
+        Err(error) => return failure("configuration_error", safe_read_error(&error)),
+    };
+    let (workspace, refresh_error) = match crate::refresh_control_scan(state) {
+        Ok(workspace) if workspace.errors.is_empty() => (Some(workspace), None),
+        Ok(workspace) => (
+            Some(workspace),
+            Some("Service detection returned partial results."),
+        ),
+        Err(_) => (
+            crate::control_cached_scan(state).ok().flatten(),
+            Some("Service detection could not be refreshed; services are from the last scan."),
+        ),
+    };
+    let listing = crate::docker::list_containers(crate::control_is_demo(state));
+    let services = workspace
+        .iter()
+        .flat_map(|workspace| &workspace.services)
+        .map(|service| service_entry(&profiles, service))
+        .collect::<Vec<_>>();
+    let containers = listing
+        .containers
+        .iter()
+        .map(|container| container_entry(&profiles, container))
+        .collect::<Vec<_>>();
+    success(json!({
+        "services": services,
+        "containers": containers,
+        "docker": {
+            "available": listing.available,
+            "message": listing.message.as_deref().and_then(safe_docker_text)
+        },
+        "scanned_at": workspace.as_ref().map(|workspace| workspace.scanned_at),
+        "snapshot_stale": refresh_error.is_some(),
+        "refresh_error": refresh_error
+    }))
+}
+
+fn launch_task_ref(found: Option<(&LaunchProfile, &LaunchTask)>) -> Value {
+    found.map_or(
+        Value::Null,
+        |(profile, task)| json!({ "profile_id": profile.id, "task_name": task.name }),
+    )
+}
+
+fn service_entry(profiles: &[LaunchProfile], service: &ServiceSnapshot) -> Value {
+    let mut ports = service
+        .endpoints
+        .iter()
+        .map(|endpoint| endpoint.port)
+        .collect::<Vec<_>>();
+    ports.sort_unstable();
+    ports.dedup();
+    let endpoints = service
+        .endpoints
+        .iter()
+        .map(|endpoint| {
+            json!({
+                "address": endpoint.address,
+                "port": endpoint.port,
+                "protocol": endpoint.protocol,
+                "scope": endpoint.scope
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "kind": "process",
+        "name": service.display_name,
+        "tech": service.tech,
+        "category": service.category,
+        "pid": service.process.as_ref().map(|process| process.pid),
+        "process_name": service.process.as_ref().map(|process| &process.name),
+        "ports": ports,
+        "endpoints": endpoints,
+        "status": service.status,
+        "project": service.project.as_ref().map(|project| &project.name),
+        "origin": service.origin_label.as_deref().unwrap_or(&service.origin_kind),
+        "launch_task": launch_task_ref(crate::launch::service_launch_task(profiles, service))
+    })
+}
+
+fn container_entry(profiles: &[LaunchProfile], container: &ContainerInfo) -> Value {
+    let task = profiles.iter().find_map(|profile| {
+        profile
+            .tasks
+            .iter()
+            .find(|task| task.container_name() == Some(container.name.as_str()))
+            .map(|task| (profile, task))
+    });
+    json!({
+        "kind": "container",
+        "name": container.name,
+        "image": container.image,
+        "state": container.state,
+        "status": container.status,
+        "ports": container.ports,
+        "compose_project": container.compose_project,
+        "compose_service": container.compose_service,
+        "launch_task": launch_task_ref(task)
+    })
 }
 
 fn status(state: &AppState, profile_id: &str, task_name: &str) -> ControlResponse {
@@ -1296,18 +1452,25 @@ fn show(state: &AppState, profile_id: &str, task_name: &str) -> ControlResponse 
     }
 }
 
-fn find_profile_task<'a>(
+fn find_profile<'a>(
     profiles: &'a [LaunchProfile],
     profile_id: &str,
-    task_name: &str,
-) -> Result<(&'a LaunchProfile, &'a LaunchTask), ControlError> {
-    let profile = profiles
+) -> Result<&'a LaunchProfile, ControlError> {
+    profiles
         .iter()
         .find(|profile| profile.id == profile_id)
         .ok_or_else(|| ControlError {
             code: "unknown_profile".into(),
             message: "The launch profile does not exist.".into(),
-        })?;
+        })
+}
+
+fn find_profile_task<'a>(
+    profiles: &'a [LaunchProfile],
+    profile_id: &str,
+    task_name: &str,
+) -> Result<(&'a LaunchProfile, &'a LaunchTask), ControlError> {
+    let profile = find_profile(profiles, profile_id)?;
     let task = profile
         .tasks
         .iter()
@@ -1342,6 +1505,7 @@ struct TaskUpdate {
     expected_port: Option<u16>,
     clear_expected_port: bool,
     clear_prepare: bool,
+    name: Option<String>,
 }
 
 fn apply_task_update(
@@ -1360,6 +1524,11 @@ fn apply_task_update(
             changed.insert(field.into(), json!({ "old": old, "new": new }));
         }
     };
+    if let Some(name) = &update.name {
+        let name = name.trim();
+        record("name", json!(task.name), json!(name));
+        task.name = name.into();
+    }
     if let Some(command) = &update.command {
         let command = command.trim();
         record("command", json!(task.command), json!(command));
@@ -1420,6 +1589,22 @@ fn update(
                 })
             }
         }
+        if let Some(new_name) = &update.name {
+            // A rename that changes only the case of the same task is allowed.
+            if let Some(existing) = profile
+                .tasks
+                .iter()
+                .find(|other| other.name != task_name && same_task_name(&other.name, new_name))
+            {
+                return Err(ControlError {
+                    code: "task_exists".into(),
+                    message: format!(
+                        "The launch profile already has a task named {}.",
+                        existing.name
+                    ),
+                });
+            }
+        }
         let mut updated = profile.clone();
         if let Some(target) = updated.tasks.iter_mut().find(|task| task.name == task_name) {
             changed = apply_task_update(target, update)?;
@@ -1433,22 +1618,298 @@ fn update(
         }
         Err(error) => return failure(error.code, error.message),
     };
-    let (profile, task) = match find_profile_task(&profiles, profile_id, task_name) {
+    let saved_name = update.name.as_deref().map_or(task_name, str::trim);
+    let (profile, task) = match find_profile_task(&profiles, profile_id, saved_name) {
         Ok(found) => found,
         Err(error) => return failure(error.code, error.message),
     };
     let mut warnings = Vec::new();
+    if changed.contains_key("name") {
+        warnings.push(RENAME_WARNING);
+    }
     if crate::launch::task_launch_source(profile, task) == "prepare" {
         warnings.push(if update.clear_prepare {
             "Clearing the prepare settings did not make this task run its saved command verbatim: project auto-detection still selects the prepare path."
         } else {
-            "This task takes the prepare path, so its saved command is not run verbatim."
+            PREPARE_PATH_WARNING
         });
     }
     success(json!({
         "profile": { "id": profile.id, "name": profile.name },
         "task": task_details(profile, task),
         "changed": changed,
+        "warnings": warnings
+    }))
+}
+
+/// A task as the control CLI creates it, trimmed like `update` trims what it saves. A container
+/// task carries no command, as the app saves one. `prepare` is never set: a start can still infer
+/// a build, which `launch_source` reports.
+fn new_task(
+    name: &str,
+    cwd: &str,
+    command: Option<String>,
+    container: Option<String>,
+    expected_port: Option<u16>,
+) -> LaunchTask {
+    LaunchTask {
+        name: name.trim().into(),
+        cwd: cwd.trim().into(),
+        command: command.as_deref().map(str::trim).unwrap_or_default().into(),
+        expected_port,
+        container: container
+            .as_deref()
+            .map(|container| container.trim().into()),
+        prepare: None,
+    }
+}
+
+/// Task names are unique regardless of case, as `validate_profile` compares them.
+fn same_task_name(left: &str, right: &str) -> bool {
+    left.trim().to_lowercase() == right.trim().to_lowercase()
+}
+
+fn validated(profile: LaunchProfile) -> Result<LaunchProfile, ControlError> {
+    crate::storage::validate_profile(&profile).map_err(|message| ControlError {
+        code: "invalid_request".into(),
+        message,
+    })?;
+    Ok(profile)
+}
+
+/// The profile ID shape the app's own forms produce: a random UUID v4 without hyphens.
+fn new_profile_id() -> std::io::Result<String> {
+    use std::io::Read;
+
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn create_profile(
+    state: &AppState,
+    name: &str,
+    project_root: &str,
+    task: LaunchTask,
+) -> ControlResponse {
+    if let Err(message) = crate::reject_demo(state) {
+        return failure("demo_mode", message);
+    }
+    let Ok(id) = new_profile_id() else {
+        return failure("internal_error", "A profile ID could not be generated.");
+    };
+    let name = name.trim();
+    let task_name = task.name.clone();
+    let saved = crate::save_profile_guarded(state, |profiles| {
+        // Refusing a name already taken also keeps a retried create from saving a duplicate.
+        if let Some(existing) = profiles
+            .iter()
+            .find(|profile| profile.name.trim().to_lowercase() == name.to_lowercase())
+        {
+            return Err(ControlError {
+                code: "profile_exists".into(),
+                message: format!(
+                    "A launch profile named {} already exists with ID {}.",
+                    existing.name, existing.id
+                ),
+            });
+        }
+        validated(LaunchProfile {
+            id: id.clone(),
+            name: name.into(),
+            project_root: project_root.trim().into(),
+            tasks: vec![task],
+        })
+    });
+    created_task_response(saved, &id, &task_name)
+}
+
+/// Adding a task leaves every saved task as it was, so the profile's other tasks may be running.
+fn add_task(state: &AppState, profile_id: &str, task: LaunchTask) -> ControlResponse {
+    if let Err(message) = crate::reject_demo(state) {
+        return failure("demo_mode", message);
+    }
+    let task_name = task.name.clone();
+    let saved = crate::save_profile_guarded(state, |profiles| {
+        let profile = find_profile(profiles, profile_id)?;
+        if let Some(existing) = profile
+            .tasks
+            .iter()
+            .find(|existing| same_task_name(&existing.name, &task.name))
+        {
+            return Err(ControlError {
+                code: "task_exists".into(),
+                message: format!(
+                    "The launch profile already has a task named {}.",
+                    existing.name
+                ),
+            });
+        }
+        let mut updated = profile.clone();
+        updated.tasks.push(task);
+        validated(updated)
+    });
+    created_task_response(saved, profile_id, &task_name)
+}
+
+/// Removes a saved task definition and nothing else: no process or container is stopped. A process
+/// task must be stopped first, because once its card is gone no view could reach the process. A
+/// container stays in Docker, where the Docker tab still shows it.
+fn remove_task(state: &AppState, profile_id: &str, task_name: &str) -> ControlResponse {
+    if let Err(message) = crate::reject_demo(state) {
+        return failure("demo_mode", message);
+    }
+    // Without a fresh scan, a process started outside Cutting Board could go unnoticed.
+    let workspace = crate::refresh_control_scan(state);
+    let mut removed_kind = "process";
+    let saved = crate::save_profile_guarded(state, |profiles| {
+        let (profile, task) = find_profile_task(profiles, profile_id, task_name)?;
+        if profile.tasks.len() == 1 {
+            return Err(ControlError {
+                code: "last_task".into(),
+                message:
+                    "A launch profile needs at least one task, so its last task cannot be removed."
+                        .into(),
+            });
+        }
+        removed_kind = removable_kind(task, || task_activity(state, &workspace, profile, task))?;
+        let mut updated = profile.clone();
+        updated.tasks.retain(|task| task.name != task_name);
+        Ok(updated)
+    });
+    let profiles = match saved {
+        Ok(profiles) => profiles,
+        Err(error) if error.code == crate::SAVE_PROFILE_STORAGE_ERROR => {
+            return failure(error.code, "The launch profile could not be saved.")
+        }
+        Err(error) => return failure(error.code, error.message),
+    };
+    crate::control_forget_task(state, profile_id, task_name);
+    let profile = match find_profile(&profiles, profile_id) {
+        Ok(profile) => profile,
+        Err(error) => return failure(error.code, error.message),
+    };
+    success(json!({
+        "profile": { "id": profile.id, "name": profile.name },
+        "removed": { "name": task_name, "kind": removed_kind },
+        "remaining_tasks": profile.tasks.iter().map(|task| &task.name).collect::<Vec<_>>()
+    }))
+}
+
+/// Deletes a saved profile and nothing else, by the rules of remove-task: every process task has to
+/// be stopped, while containers stay in Docker.
+fn delete_profile(state: &AppState, profile_id: &str) -> ControlResponse {
+    if let Err(message) = crate::reject_demo(state) {
+        return failure("demo_mode", message);
+    }
+    let workspace = crate::refresh_control_scan(state);
+    let mut deleted = None;
+    let result = crate::delete_profile_guarded(state, profile_id, |profiles| {
+        let profile = find_profile(profiles, profile_id)?;
+        let mut tasks = Vec::new();
+        for task in &profile.tasks {
+            let kind = removable_kind(task, || task_activity(state, &workspace, profile, task))
+                .map_err(|error| match error.code.as_str() {
+                    "task_active" => ControlError {
+                        code: error.code,
+                        message: format!(
+                            "Stop {} before deleting its profile; stop without --task stops every task.",
+                            task.name
+                        ),
+                    },
+                    _ => error,
+                })?;
+            tasks.push(json!({ "name": task.name, "kind": kind }));
+        }
+        deleted = Some((profile.clone(), tasks));
+        Ok(())
+    });
+    match result {
+        Ok(()) => {}
+        Err(error) if error.code == crate::SAVE_PROFILE_STORAGE_ERROR => {
+            return failure(error.code, "The launch profile could not be deleted.")
+        }
+        Err(error) => return failure(error.code, error.message),
+    }
+    let Some((profile, tasks)) = deleted else {
+        return failure(
+            "internal_error",
+            "The deleted profile could not be read back.",
+        );
+    };
+    crate::control_forget_profile(state, &profile);
+    success(json!({
+        "deleted": { "id": profile.id, "name": profile.name, "tasks": tasks }
+    }))
+}
+
+/// Whether a saved task is running now, judged from a fresh scan so that a process started outside
+/// Cutting Board is noticed too.
+fn task_activity(
+    state: &AppState,
+    workspace: &Result<crate::models::WorkspaceSnapshot, String>,
+    profile: &LaunchProfile,
+    task: &LaunchTask,
+) -> Result<bool, ControlError> {
+    let Ok(workspace) = workspace else {
+        return Err(ControlError {
+            code: "status_error".into(),
+            message: "Service detection failed, so the task could not be confirmed as stopped."
+                .into(),
+        });
+    };
+    crate::control_task_is_active(state, profile, task, workspace).map_err(|error| match error {
+        TaskActionError::Container(error) => container_error(&error),
+        error => ControlError {
+            code: "status_error".into(),
+            message: safe_read_error(&error.to_string()),
+        },
+    })
+}
+
+/// Whether a task may be removed, and its kind. A container task may go even while its container
+/// runs, so Docker is not asked; a process task has to be stopped.
+fn removable_kind(
+    task: &LaunchTask,
+    is_active: impl FnOnce() -> Result<bool, ControlError>,
+) -> Result<&'static str, ControlError> {
+    if task.container_name().is_some() {
+        return Ok("container");
+    }
+    if is_active()? {
+        return Err(ControlError {
+            code: "task_active".into(),
+            message: "Stop this task before removing it.".into(),
+        });
+    }
+    Ok("process")
+}
+
+fn created_task_response(
+    saved: Result<Vec<LaunchProfile>, ControlError>,
+    profile_id: &str,
+    task_name: &str,
+) -> ControlResponse {
+    let profiles = match saved {
+        Ok(profiles) => profiles,
+        Err(error) if error.code == crate::SAVE_PROFILE_STORAGE_ERROR => {
+            return failure(error.code, "The launch profile could not be saved.")
+        }
+        Err(error) => return failure(error.code, error.message),
+    };
+    let (profile, task) = match find_profile_task(&profiles, profile_id, task_name) {
+        Ok(found) => found,
+        Err(error) => return failure(error.code, error.message),
+    };
+    let mut warnings = Vec::new();
+    if crate::launch::task_launch_source(profile, task) == "prepare" {
+        warnings.push(PREPARE_PATH_WARNING);
+    }
+    success(json!({
+        "profile": { "id": profile.id, "name": profile.name },
+        "task": task_details(profile, task),
         "warnings": warnings
     }))
 }
@@ -2027,6 +2488,32 @@ fn epoch_millis() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_container_task_is_removable_without_asking_docker() {
+        let container = new_task("db", ".", None, Some("app-db".into()), None);
+        let process = new_task("api", ".", Some("run".into()), None, None);
+        let asked = std::cell::Cell::new(false);
+        let running = || {
+            asked.set(true);
+            Ok(true)
+        };
+        assert_eq!(removable_kind(&container, running).unwrap(), "container");
+        assert!(!asked.get());
+
+        assert_eq!(removable_kind(&process, || Ok(false)).unwrap(), "process");
+        assert_eq!(
+            removable_kind(&process, || Ok(true)).unwrap_err().code,
+            "task_active"
+        );
+        let failed = removable_kind(&process, || {
+            Err(ControlError {
+                code: "status_error".into(),
+                message: "scan failed".into(),
+            })
+        });
+        assert_eq!(failed.unwrap_err().code, "status_error");
+    }
 
     fn request(profile_id: &str, task_name: &str) -> TaskRequest {
         TaskRequest {

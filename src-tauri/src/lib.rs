@@ -309,6 +309,24 @@ pub(crate) fn save_profile_guarded(
     persist_profile(&state.0.profiles_path, profile).map_err(storage_error)
 }
 
+/// Deletes a profile under the lease `save_profile_guarded` takes, once `check` has accepted the
+/// profiles as they are on disk now.
+pub(crate) fn delete_profile_guarded(
+    state: &AppState,
+    profile_id: &str,
+    check: impl FnOnce(&[LaunchProfile]) -> Result<(), control::ControlError>,
+) -> Result<(), control::ControlError> {
+    let storage_error = |message| control::ControlError {
+        code: SAVE_PROFILE_STORAGE_ERROR.into(),
+        message,
+    };
+    let _profile_operation = state.0.control.begin_profile_edit()?;
+    let current_profiles = read_profiles(&state.0.profiles_path).map_err(storage_error)?;
+    check(&current_profiles)?;
+    remove_profile(&state.0.profiles_path, profile_id).map_err(storage_error)?;
+    Ok(())
+}
+
 #[tauri::command]
 async fn delete_profile(
     state: State<'_, AppState>,
@@ -536,6 +554,24 @@ pub(crate) fn control_task_is_active(
         return Ok(launch_containers::is_active(container, state.0.demo)?);
     }
     Ok(lock(&state.0.launch)?.task_is_active(profile, task, Some(workspace)))
+}
+
+/// Forgets what the app keeps by name for a task removed from its profile.
+pub(crate) fn control_forget_task(state: &AppState, profile_id: &str, task_name: &str) {
+    if let Ok(mut launch) = lock(&state.0.launch) {
+        launch.discard_stopped_task(profile_id, task_name);
+    }
+    state.0.control.forget_task(profile_id, task_name);
+}
+
+/// Forgets what the app keeps for a deleted profile, as the app's own delete does.
+pub(crate) fn control_forget_profile(state: &AppState, profile: &LaunchProfile) {
+    if let Ok(mut launch) = lock(&state.0.launch) {
+        launch.discard_profile(&profile.id);
+    }
+    for task in &profile.tasks {
+        state.0.control.forget_task(&profile.id, &task.name);
+    }
 }
 
 pub(crate) fn control_task_snapshots(
@@ -1385,6 +1421,7 @@ mod tests {
                 expected_port: None,
                 clear_expected_port: false,
                 clear_prepare: false,
+                new_name: None,
             };
             change(&mut request);
             control::test_client::send(&self.socket, &request)
@@ -1876,6 +1913,503 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("auto-detection"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_profile_and_add_task_save_through_the_control_socket() {
+        let fixture = control_fixture();
+        let root = fixture.root().to_string_lossy().into_owned();
+        std::fs::write(
+            fixture.root().join("build.gradle"),
+            "plugins { id 'org.springframework.boot' version '3.4.0' }\n",
+        )
+        .unwrap();
+        let create = |name: &str, project_root: &str| {
+            control::test_client::send(
+                &fixture.socket,
+                &control::ControlRequest::CreateProfile {
+                    name: name.into(),
+                    project_root: project_root.into(),
+                    task_name: " api ".into(),
+                    cwd: " . ".into(),
+                    command: Some(" ./gradlew bootRun ".into()),
+                    container: None,
+                    expected_port: Some(8080),
+                },
+            )
+        };
+        let add = |profile_id: &str, task_name: &str| {
+            control::test_client::send(
+                &fixture.socket,
+                &control::ControlRequest::AddTask {
+                    profile_id: profile_id.into(),
+                    task_name: task_name.into(),
+                    cwd: ".".into(),
+                    command: None,
+                    container: Some("shop-db".into()),
+                    expected_port: None,
+                },
+            )
+        };
+
+        let (created, exit) = create(" Shop ", &root);
+        print_response("create-profile", &created);
+        assert_eq!(exit, 0, "{:?}", created.error);
+        let created = created.result.unwrap();
+        let id = created["profile"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(id.len(), 32);
+        assert!(id
+            .chars()
+            .all(|character| matches!(character, '0'..='9' | 'a'..='f')));
+        assert_eq!(created["profile"]["name"], "Shop");
+        assert_eq!(created["task"]["name"], "api");
+        assert_eq!(created["task"]["command"], "./gradlew bootRun");
+        assert_eq!(created["task"]["cwd"], ".");
+        assert_eq!(created["task"]["expected_port"], 8080);
+        assert_eq!(created["task"]["prepare"], Value::Null);
+        assert_eq!(created["task"]["launch_source"], "prepare");
+        assert!(created["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("not run verbatim"));
+        let saved = read_profiles(&fixture.state.0.profiles_path).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, id);
+        assert_eq!(saved[0].project_root, root);
+
+        let (shown, exit) = control::test_client::send(
+            &fixture.socket,
+            &control::ControlRequest::Show {
+                profile_id: id.clone(),
+                task_name: "api".into(),
+            },
+        );
+        assert_eq!(exit, 0);
+        assert_eq!(shown.result.unwrap()["task"], created["task"]);
+
+        let (duplicate, exit) = create("SHOP", &root);
+        assert_eq!(exit, 6);
+        let error = duplicate.error.unwrap();
+        assert_eq!(error.code, "profile_exists");
+        assert!(error.message.contains(&id), "{}", error.message);
+
+        let (relative, exit) = create("Other", "relative/root");
+        assert_eq!(exit, 2);
+        let error = relative.error.unwrap();
+        assert_eq!(error.code, "invalid_request");
+        assert!(error.message.contains("absolute path"), "{}", error.message);
+        assert_eq!(
+            read_profiles(&fixture.state.0.profiles_path).unwrap().len(),
+            1
+        );
+
+        // A running task in the profile does not stop another from being added.
+        fixture.save(vec![plain_task("sibling", "sleep 60")]);
+        fixture.start("sibling");
+        let (added, exit) = add("p", "db");
+        print_response("add-task", &added);
+        assert_eq!(exit, 0, "{:?}", added.error);
+        let added = added.result.unwrap();
+        assert_eq!(added["profile"]["id"], "p");
+        assert_eq!(added["task"]["container"], "shop-db");
+        assert_eq!(added["task"]["command"], "");
+        assert_eq!(added["task"]["launch_source"], "container");
+        assert_eq!(added["warnings"], serde_json::json!([]));
+        let db = fixture.saved_task("db");
+        assert_eq!(db.container.as_deref(), Some("shop-db"));
+        assert!(db.command.is_empty());
+        assert_eq!(fixture.saved_task("sibling").command, "sleep 60");
+
+        let (duplicate, exit) = add("p", "DB");
+        assert_eq!(exit, 6);
+        assert_eq!(duplicate.error.unwrap().code, "task_exists");
+
+        let (missing, exit) = add("nope", "db");
+        assert_eq!(exit, 4);
+        assert_eq!(missing.error.unwrap().code, "unknown_profile");
+
+        let (both, exit) = control::test_client::send(
+            &fixture.socket,
+            &control::ControlRequest::AddTask {
+                profile_id: "p".into(),
+                task_name: "cache".into(),
+                cwd: ".".into(),
+                command: Some("redis-server".into()),
+                container: Some("shop-cache".into()),
+                expected_port: None,
+            },
+        );
+        assert_eq!(exit, 2);
+        assert_eq!(both.error.unwrap().code, "invalid_request");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn profile_start_and_stop_go_task_by_task_through_the_control_socket() {
+        let fixture = control_fixture();
+        let outcomes = |response: &control::ControlResponse| {
+            response.result.as_ref().unwrap()["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|task| {
+                    format!(
+                        "{}:{}",
+                        task["task"].as_str().unwrap(),
+                        task["outcome"].as_str().unwrap()
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut broken = plain_task("broken", "sleep 60");
+        broken.cwd = "missing-directory".into();
+        fixture.save(vec![
+            plain_task("db", "sleep 60"),
+            plain_task("api", "sleep 60"),
+            broken,
+            plain_task("web", "sleep 60"),
+        ]);
+        fixture.start("db");
+
+        let (started, exit) = control::test_client::profile_action(&fixture.socket, "p", true, 30);
+        print_response("profile start", &started);
+        assert_eq!(exit, 6);
+        assert_eq!(
+            outcomes(&started),
+            [
+                "db:skipped",
+                "api:started",
+                "broken:failed",
+                "web:not_attempted"
+            ]
+        );
+        let result = started.result.as_ref().unwrap();
+        assert!(result["tasks"][1]["operation_id"].is_string());
+        assert_eq!(result["tasks"][1]["state"], "running");
+        assert_eq!(result["profile"]["id"], "p");
+        assert_eq!(
+            started.error.as_ref().unwrap().code,
+            result["tasks"][2]["error"]["code"].as_str().unwrap()
+        );
+
+        let (stopped, exit) = control::test_client::profile_action(&fixture.socket, "p", false, 30);
+        print_response("profile stop", &stopped);
+        assert_eq!(exit, 0, "{:?}", stopped.error);
+        assert_eq!(
+            outcomes(&stopped),
+            ["web:skipped", "broken:skipped", "api:stopped", "db:stopped"]
+        );
+
+        let (again, exit) = control::test_client::profile_action(&fixture.socket, "p", false, 30);
+        assert_eq!(exit, 0);
+        assert!(outcomes(&again)
+            .iter()
+            .all(|item| item.ends_with(":skipped")));
+
+        let (missing, exit) =
+            control::test_client::profile_action(&fixture.socket, "nope", true, 30);
+        assert_eq!(exit, 4);
+        assert_eq!(missing.error.unwrap().code, "unknown_profile");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn update_renames_a_stopped_task_within_the_profile() {
+        let fixture = control_fixture();
+        fixture.save(vec![
+            plain_task("api", "sleep 60"),
+            plain_task("sibling", "sleep 60"),
+        ]);
+        fixture.start("sibling");
+        let rename = |task_name: &str, new_name: &str| {
+            fixture.update(task_name, |request| {
+                if let control::ControlRequest::Update {
+                    new_name: target, ..
+                } = request
+                {
+                    *target = Some(new_name.into());
+                }
+            })
+        };
+
+        let (renamed, exit) = rename("api", " web ");
+        print_response("update --name", &renamed);
+        assert_eq!(exit, 0, "{:?}", renamed.error);
+        let renamed = renamed.result.unwrap();
+        assert_eq!(
+            renamed["changed"]["name"],
+            serde_json::json!({ "old": "api", "new": "web" })
+        );
+        assert_eq!(renamed["task"]["name"], "web");
+        assert!(renamed["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("kept per task name"));
+        assert_eq!(fixture.saved_task("web").command, "sleep 60");
+
+        let (case_only, exit) = rename("web", "Web");
+        assert_eq!(exit, 0, "{:?}", case_only.error);
+        assert_eq!(case_only.result.unwrap()["task"]["name"], "Web");
+
+        let (duplicate, exit) = rename("Web", "SIBLING");
+        assert_eq!(exit, 6);
+        assert_eq!(duplicate.error.unwrap().code, "task_exists");
+        assert_eq!(fixture.saved_task("Web").name, "Web");
+
+        let (active, exit) = rename("sibling", "other");
+        assert_eq!(exit, 6);
+        assert_eq!(active.error.unwrap().code, "task_active");
+        assert_eq!(fixture.saved_task("sibling").name, "sibling");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_task_drops_only_the_saved_definition() {
+        let fixture = control_fixture();
+        let mut db = plain_task("db", "");
+        db.container = Some("cutting-board-test-db".into());
+        fixture.save(vec![
+            plain_task("api", "sleep 60"),
+            plain_task("old", "exit 3"),
+            db,
+            plain_task("keep", "sleep 60"),
+        ]);
+        let send = |request: control::ControlRequest| {
+            control::test_client::send(&fixture.socket, &request)
+        };
+        let remove = |profile_id: &str, task_name: &str| {
+            send(control::ControlRequest::RemoveTask {
+                profile_id: profile_id.into(),
+                task_name: task_name.into(),
+            })
+        };
+        let status = |task_name: &str| {
+            let (response, exit) = send(control::ControlRequest::Status {
+                profile_id: "p".into(),
+                task_name: task_name.into(),
+            });
+            assert_eq!(exit, 0, "{:?}", response.error);
+            response.result.unwrap()["task"].clone()
+        };
+        let task_names = || {
+            read_profiles(&fixture.state.0.profiles_path).unwrap()[0]
+                .tasks
+                .iter()
+                .map(|task| task.name.clone())
+                .collect::<Vec<_>>()
+        };
+
+        fixture.start("api");
+        let (active, exit) = remove("p", "api");
+        assert_eq!(exit, 6);
+        assert_eq!(active.error.unwrap().code, "task_active");
+        assert_eq!(task_names(), ["api", "old", "db", "keep"]);
+        assert_eq!(status("api")["state"], "running");
+
+        // A finished run leaves its exit code behind, which must not carry over to a task added
+        // later under the same name.
+        fixture.run_action(control::ControlRequest::Start {
+            profile_id: "p".into(),
+            task_name: "old".into(),
+        });
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while status("old")["exit_code"] != 3 {
+            assert!(Instant::now() < deadline, "old did not exit");
+            thread::sleep(Duration::from_millis(50));
+        }
+        let (removed, exit) = remove("p", "old");
+        print_response("remove-task", &removed);
+        assert_eq!(exit, 0, "{:?}", removed.error);
+        assert!(removed.operation_id.is_none());
+        assert_eq!(
+            removed.result.unwrap(),
+            serde_json::json!({
+                "profile": { "id": "p", "name": "Control test" },
+                "removed": { "name": "old", "kind": "process" },
+                "remaining_tasks": ["api", "db", "keep"]
+            })
+        );
+        let (added, exit) = send(control::ControlRequest::AddTask {
+            profile_id: "p".into(),
+            task_name: "old".into(),
+            cwd: ".".into(),
+            command: Some("sleep 60".into()),
+            container: None,
+            expected_port: None,
+        });
+        assert_eq!(exit, 0, "{:?}", added.error);
+        let readded = status("old");
+        assert_eq!(readded["state"], "stopped", "{readded}");
+        assert!(readded["exit_code"].is_null(), "{readded}");
+        assert!(readded["last_operation"].is_null(), "{readded}");
+
+        // A container task goes without Docker being asked to stop anything, and without an
+        // operation of its own.
+        let (container, exit) = remove("p", "db");
+        assert_eq!(exit, 0, "{:?}", container.error);
+        assert!(container.operation_id.is_none());
+        let container = container.result.unwrap();
+        assert_eq!(
+            container["removed"],
+            serde_json::json!({ "name": "db", "kind": "container" })
+        );
+        assert_eq!(
+            container["remaining_tasks"],
+            serde_json::json!(["api", "keep", "old"])
+        );
+        assert_eq!(status("api")["state"], "running");
+
+        let (unknown_task, exit) = remove("p", "API");
+        assert_eq!(exit, 4);
+        assert_eq!(unknown_task.error.unwrap().code, "unknown_task");
+        let (unknown_profile, exit) = remove("missing", "api");
+        assert_eq!(exit, 4);
+        assert_eq!(unknown_profile.error.unwrap().code, "unknown_profile");
+
+        persist_profile(
+            &fixture.state.0.profiles_path,
+            LaunchProfile {
+                id: "solo".into(),
+                name: "Solo".into(),
+                project_root: fixture.root().to_string_lossy().into_owned(),
+                tasks: vec![plain_task("only", "sleep 60")],
+            },
+        )
+        .unwrap();
+        let (last, exit) = remove("solo", "only");
+        assert_eq!(exit, 6);
+        let error = last.error.unwrap();
+        assert_eq!(error.code, "last_task");
+        assert!(
+            error.message.contains("at least one task"),
+            "{}",
+            error.message
+        );
+        assert_eq!(task_names(), ["api", "keep", "old"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_profile_refuses_active_tasks_and_forgets_the_deleted_runs() {
+        let fixture = control_fixture();
+        let mut db = plain_task("db", "");
+        db.container = Some("cutting-board-test-db".into());
+        fixture.save(vec![plain_task("api", "sleep 60"), db]);
+        let send = |request: control::ControlRequest| {
+            control::test_client::send(&fixture.socket, &request)
+        };
+        let delete = |profile_id: &str| {
+            send(control::ControlRequest::DeleteProfile {
+                profile_id: profile_id.into(),
+            })
+        };
+        let saved_ids = || {
+            read_profiles(&fixture.state.0.profiles_path)
+                .unwrap()
+                .into_iter()
+                .map(|profile| profile.id)
+                .collect::<Vec<_>>()
+        };
+
+        fixture.start("api");
+        let (active, exit) = delete("p");
+        assert_eq!(exit, 6);
+        let error = active.error.unwrap();
+        assert_eq!(error.code, "task_active");
+        assert!(error.message.contains("Stop api"), "{}", error.message);
+        assert_eq!(saved_ids(), ["p"]);
+
+        fixture.run_action(control::ControlRequest::Stop {
+            profile_id: "p".into(),
+            task_name: "api".into(),
+        });
+        let (deleted, exit) = delete("p");
+        print_response("delete-profile", &deleted);
+        assert_eq!(exit, 0, "{:?}", deleted.error);
+        assert!(deleted.operation_id.is_none());
+        assert_eq!(
+            deleted.result.unwrap(),
+            serde_json::json!({
+                "deleted": {
+                    "id": "p",
+                    "name": "Control test",
+                    "tasks": [
+                        { "name": "api", "kind": "process" },
+                        { "name": "db", "kind": "container" }
+                    ]
+                }
+            })
+        );
+        assert!(saved_ids().is_empty());
+        let (missing, exit) = delete("p");
+        assert_eq!(exit, 4);
+        assert_eq!(missing.error.unwrap().code, "unknown_profile");
+
+        // A profile saved again under the same ID starts without the deleted one's last run.
+        fixture.save(vec![plain_task("api", "sleep 60")]);
+        let (status, exit) = send(control::ControlRequest::Status {
+            profile_id: "p".into(),
+            task_name: "api".into(),
+        });
+        assert_eq!(exit, 0, "{:?}", status.error);
+        let task = &status.result.unwrap()["task"];
+        assert_eq!(task["state"], "stopped", "{task}");
+        assert!(task["last_operation"].is_null(), "{task}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn services_lists_a_detected_listener_without_its_command_or_directory() {
+        let fixture = control_fixture();
+        let port = free_port();
+        let mut task = plain_task("api", &listener_after(0, port, fixture.root()));
+        task.expected_port = Some(port);
+        fixture.save(vec![task]);
+        fixture.start("api");
+        let (ready, exit) = fixture.wait("api", None, Duration::from_secs(30));
+        assert_eq!(exit, 0, "{:?}", ready.error);
+
+        let (services, exit) =
+            control::test_client::send(&fixture.socket, &control::ControlRequest::Services {});
+        assert_eq!(exit, 0, "{:?}", services.error);
+        let result = services.result.unwrap();
+        let listener = result["services"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|service| {
+                service["ports"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&Value::from(port))
+            })
+            .unwrap_or_else(|| panic!("no service on port {port}: {result}"));
+        println!("services entry: {listener}");
+        assert_eq!(listener["kind"], "process");
+        assert!(listener["pid"].is_u64());
+        assert_eq!(
+            listener["launch_task"],
+            serde_json::json!({ "profile_id": "p", "task_name": "api" })
+        );
+        assert!(result["containers"].is_array());
+        assert!(result["docker"]["available"].is_boolean());
+        let text = result.to_string();
+        for secret in [
+            "CUTTING_BOARD_TEST_LISTENER",
+            "managed_listener_process_fixture",
+            &*fixture.root().to_string_lossy(),
+        ] {
+            assert!(!text.contains(secret), "{secret}");
+        }
+        for key in [
+            "command",
+            "launch_command",
+            "working_directory",
+            "executable",
+        ] {
+            assert!(listener.get(key).is_none(), "{key}");
+        }
     }
 
     #[test]

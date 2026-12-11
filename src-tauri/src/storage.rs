@@ -6,7 +6,7 @@ mod migration;
 mod profiles;
 
 pub use json::{load_settings, save_settings};
-pub use profiles::{delete_profile, demo_profiles, load_profiles, save_profile};
+pub use profiles::{delete_profile, demo_profiles, load_profiles, save_profile, validate_profile};
 
 #[cfg(test)]
 mod tests {

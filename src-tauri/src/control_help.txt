@@ -1,8 +1,11 @@
 CONTROL:
-    Operates saved launch tasks through the running app, addressed by profile ID and task name.
-    It cannot run an arbitrary command or target an arbitrary PID. The app must be running as the
-    same user and listens on a private per-user socket, not on TCP. A CLI newer than the running
-    app gets invalid_request with a message saying to restart the app.
+    Operates saved launch tasks through the running app, addressed by profile ID and task name,
+    and saves new profiles and tasks. It cannot run an arbitrary command or target an arbitrary
+    PID. The app must be running as the same user and listens on a private per-user socket, not on
+    TCP. A CLI newer than the running app gets invalid_request with a message saying to restart the
+    app. Change profiles only with create-profile, add-task, update, remove-task and
+    delete-profile, never by editing the app's files: that skips the locking and validation the
+    app applies to every save.
 
 COMMANDS:
     cutting-board control list
@@ -19,6 +22,28 @@ COMMANDS:
         leaves the old process running. start reports a matching process started outside the app
         instead of duplicating it; restart replaces it. A second action on a task in flight is
         refused as busy.
+
+    cutting-board control start|stop --profile <ID> [--timeout-seconds N]
+        Without --task, acts on every task of the profile, one at a time, each through its own
+        operation, with N seconds per task. restart always needs --task.
+        start goes in saved order and skips tasks already starting, running (including a process
+        matched outside the app), stopping or restarting, as the app's Launch button does. It waits
+        for each operation to complete, not for readiness, so follow it with wait for each task.
+        The first failure, busy or timeout ends it; the tasks after it are not_attempted, and the
+        ones already started keep running.
+        stop goes in reverse saved order and stops every starting, running (including a matched
+        outside process), stopping or restarting task, and tries those whose state is unknown;
+        one that turns out not to be running is skipped. It attempts every task even after a
+        failure. It skips, with reason shared_process and shared_with listing the other tasks, a
+        task matched to an outside process that a task of another profile also reports, so a
+        service two profiles point at keeps running; stop that task with --task to end it. After an
+        app restart the processes it had started count as outside ones.
+        result is { action, profile: { id, name }, tasks, snapshot_stale, refresh_error }; tasks
+        lists, in the order handled, { task, outcome, state, operation_id?, error?, reason?,
+        shared_with? } with outcome
+        started, stopped, skipped, failed, timeout or not_attempted. ok is true when every task
+        succeeded or was skipped. Otherwise error is the first problem and the exit code is its own;
+        completed is false when a task timed out.
 
     cutting-board control wait --profile <ID> --task <NAME> [--log-pattern <TEXT>] [--timeout-seconds N]
         Waits until the task is ready (default 120 seconds, at most 300). See WAIT below.
@@ -40,12 +65,58 @@ COMMANDS:
         launch commands a start would really run; resolved.prepare.origin is saved or inferred, so
         prepare: null can still mean a build runs. resolved is null for a container task.
 
-    cutting-board control update --profile <ID> --task <NAME> [--command S] [--cwd S] [--expected-port N | --clear-expected-port] [--clear-prepare] [--timeout-seconds N]
+    cutting-board control update --profile <ID> --task <NAME> [--name <NEW>] [--command S] [--cwd S] [--expected-port N | --clear-expected-port] [--clear-prepare] [--timeout-seconds N]
         Changes a stopped task; an active one is refused with task_active. Edits apply at the next
         start. Returns the same as show, plus changed: { field: { old, new } } and warnings.
         Container tasks have no command or prepare settings to change. --clear-prepare does not
         guarantee a verbatim run, because project detection can still choose a build; check
         launch_source.
+        --name renames the task; address it by the new name afterwards. A name another task of the
+        profile has, in any case, is refused with task_exists; changing only the case is allowed.
+        Logs and the last operation are kept per task name, so earlier output and builds stay under
+        the old name and logs, logs --prepare and last_operation start empty under the new one.
+
+    cutting-board control create-profile --name <NAME> --project-root <PATH> --task <NAME> --cwd <PATH> (--command S | --container NAME) [--expected-port N] [--timeout-seconds N]
+        Saves a new profile with its first task, since a profile needs at least one. The project
+        root must be an absolute path; --cwd may be relative to it. A name already used by a
+        profile, in any case, is refused with profile_exists, whose message gives that profile's ID,
+        so a retried create never saves a duplicate. Returns profile: { id, name }, task as show
+        prints it, and warnings. Use the returned ID for --profile.
+
+    cutting-board control add-task --profile <ID> --task <NAME> --cwd <PATH> (--command S | --container NAME) [--expected-port N] [--timeout-seconds N]
+        Adds a task to a profile, even while its other tasks run. A task name already in the
+        profile, in any case, is refused with task_exists. Returns the same as create-profile.
+
+        Both take exactly one of --command and --container; a container task is started through
+        Docker and saves no command. Neither sets prepare, but project detection can still choose a
+        build, so check launch_source and warnings. Nothing is started.
+
+    cutting-board control remove-task --profile <ID> --task <NAME> [--timeout-seconds N]
+        Removes the saved task and nothing else: no process or container is stopped. A process task
+        must be stopped first and is refused with task_active while active, since no view could
+        reach its process afterwards. A container task may be removed while its container runs; the
+        container stays in Docker and in the app's Docker tab. The last task of a profile is
+        refused with last_task, because a profile needs at least one; delete-profile removes a
+        whole profile. The task's logs stay on disk under its name, so a task added later under the
+        same name shows them again. Returns profile: { id, name }, removed: { name, kind } with kind
+        process or container, and remaining_tasks, the names of the tasks left.
+
+    cutting-board control delete-profile --profile <ID> [--timeout-seconds N]
+        Deletes the saved profile with all its tasks and nothing else, by the rules of remove-task:
+        while any process task is active the delete is refused with task_active, so run stop
+        without --task first; containers may run and stay in Docker. There is no undo, so read the
+        profile with list or show first if its tasks may be needed again. Logs stay on disk under
+        the old ID. Returns deleted: { id, name, tasks: [{ name, kind }] }.
+
+    cutting-board control services
+        What the app detects now, read-only. services lists listening processes: { kind: process,
+        name, tech, category, pid, process_name, ports, endpoints, status, project, origin,
+        launch_task }. containers lists Docker containers: { kind: container, name, image, state,
+        status, ports, compose_project, compose_service, launch_task }. launch_task is
+        { profile_id, task_name } when exactly one saved task matches, by the same rule that lets a
+        task take over a process started outside the app, else null. A process with launch_task
+        null that holds a task's expected port is what makes start fail with port_in_use. docker
+        gives available and message; scanned_at, snapshot_stale and refresh_error are as in list.
 
     cutting-board control operation <ID>
         One snapshot of an operation, with its task. Repeat it while the state is running, and use
@@ -78,7 +149,9 @@ EXIT CODES:
     5   timeout: the caller's wait ended and nothing was cancelled, so run wait or operation again.
     6   The action or task failed. error.code is more specific, for example prepare_failed,
         process_exited, not_running, task_active, container_missing, docker_unavailable,
-        container_action_failed or container_unhealthy.
+        container_action_failed or container_unhealthy. create-profile and add-task refuse a name
+        in use with profile_exists or task_exists. remove-task refuses a profile's last task with
+        last_task.
     7   unavailable: the app or its socket cannot be reached, including an app that quits during
         wait. acknowledgement_unknown: the action may have been accepted, so check status before
         sending it again.
@@ -103,7 +176,8 @@ WAIT:
     Straight after an app restart, a task that has not bound its port yet reports not_running.
 
 SECRETS:
-    logs, show and update print logged and saved text as is, which may contain credentials. list,
-    status and operation never include commands, working directories, environment values or log
-    text. Anyone who can use the socket can change what a task runs, so treat access to it as the
-    ability to run commands as this user.
+    logs, show, update, create-profile and add-task print logged and saved text as is, which may
+    contain credentials. list, status, services, operation, remove-task and delete-profile never
+    include commands, arguments, working directories, environment values or log text. Anyone who
+    can use the socket can change what a task runs, so treat access to it as the ability to run
+    commands as this user.

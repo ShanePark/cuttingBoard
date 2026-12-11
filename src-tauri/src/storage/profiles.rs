@@ -41,7 +41,7 @@ pub fn delete_profile(path: &Path, profile_id: &str) -> Result<Vec<LaunchProfile
     Ok(profiles)
 }
 
-pub(super) fn validate_profile(profile: &LaunchProfile) -> Result<(), String> {
+pub fn validate_profile(profile: &LaunchProfile) -> Result<(), String> {
     if profile.id.trim().is_empty() || profile.id.len() > 128 {
         return Err("A launch profile needs a stable identifier.".into());
     }

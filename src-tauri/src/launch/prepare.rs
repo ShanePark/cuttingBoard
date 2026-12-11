@@ -695,7 +695,7 @@ fn project_native_launch(
                 .map(|details| details.jvm_args.clone())
                 .unwrap_or_default();
             exec_args.push("-classpath".into());
-            exec_args.push("%classpath".into());
+            exec_args.push(maven_classpath(&plan.module_root));
             if !spec.profiles.is_empty() {
                 exec_args.push(format!(
                     "-Dspring.profiles.active={}",
@@ -772,6 +772,66 @@ fn join_exec_args(arguments: &[String]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// exec-maven-plugin's `runtime` scope leaves out `system`-scope dependencies, while its `compile`
+/// scope drops `runtime` ones such as JDBC drivers and its `test` scope adds test classes. The
+/// module's own system jars are therefore appended to the expanded `%classpath`.
+fn maven_classpath(module_root: &Path) -> String {
+    let entries =
+        std::iter::once(PathBuf::from("%classpath")).chain(maven_system_jars(module_root));
+    env::join_paths(entries)
+        .map(|joined| joined.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "%classpath".into())
+}
+
+/// System-scope jars declared directly in the module's pom.xml. Only the base-directory
+/// properties are resolved; a path naming any other property is skipped rather than guessed.
+fn maven_system_jars(module_root: &Path) -> Vec<PathBuf> {
+    let Ok(contents) = fs::read_to_string(module_root.join("pom.xml")) else {
+        return Vec::new();
+    };
+    let contents = without_xml_blocks(&contents, "<!--", "-->");
+    let contents = without_xml_blocks(
+        &contents,
+        "<dependencyManagement>",
+        "</dependencyManagement>",
+    );
+    // Collecting the components drops a `.` left by a task whose cwd is the project root.
+    let base = module_root.components().collect::<PathBuf>();
+    let base = base.to_string_lossy();
+    xml_tag_values(&contents, "dependency")
+        .iter()
+        .filter(|dependency| {
+            xml_tag_values(dependency, "scope")
+                .first()
+                .map(String::as_str)
+                == Some("system")
+        })
+        .filter_map(|dependency| xml_tag_values(dependency, "systemPath").into_iter().next())
+        .map(|path| {
+            ["${project.basedir}", "${basedir}", "${pom.basedir}"]
+                .iter()
+                .fold(path, |path, property| path.replace(property, &base))
+        })
+        .filter(|path| !path.contains("${"))
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .collect()
+}
+
+fn without_xml_blocks(contents: &str, open: &str, close: &str) -> String {
+    let mut kept = String::with_capacity(contents.len());
+    let mut rest = contents;
+    while let Some(start) = rest.find(open) {
+        kept.push_str(&rest[..start]);
+        let body = &rest[start + open.len()..];
+        rest = body
+            .find(close)
+            .map_or("", |end| &body[end + close.len()..]);
+    }
+    kept.push_str(rest);
+    kept
 }
 
 fn java_home_for_plan(command: &str, build_root: &Path, tool: &LaunchBuildTool) -> Option<PathBuf> {
@@ -2023,6 +2083,65 @@ mod tests {
         // A shell has to read the whole of -Dexec.args back as one argument.
         assert!(launch.command.contains("'-Dexec.args=-Xmx1g"));
         assert_eq!(launch.environment["SECRET"], "hunter2");
+    }
+
+    #[test]
+    fn maven_launch_adds_system_scope_jars_to_the_runtime_classpath() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        maven_project(root, "#!/bin/sh\nexit 0\n");
+        fs::write(
+            root.join("pom.xml"),
+            r#"<project>
+  <dependencyManagement><dependencies><dependency>
+    <artifactId>managed</artifactId><scope>system</scope>
+    <systemPath>${project.basedir}/libs/managed.jar</systemPath>
+  </dependency></dependencies></dependencyManagement>
+  <dependencies>
+    <dependency><artifactId>driver</artifactId><scope>runtime</scope></dependency>
+    <dependency>
+      <artifactId>innorix</artifactId>
+      <scope>system</scope>
+      <systemPath>${project.basedir}/src/main/resources/libs/Innorix.jar</systemPath>
+    </dependency>
+    <dependency>
+      <artifactId>captcha</artifactId>
+      <scope>system</scope>
+      <systemPath>${basedir}/lib/captcha.jar</systemPath>
+    </dependency>
+    <!-- <dependency><scope>system</scope><systemPath>${basedir}/lib/old.jar</systemPath></dependency> -->
+    <dependency>
+      <artifactId>unknown</artifactId>
+      <scope>system</scope>
+      <systemPath>${libs.dir}/unknown.jar</systemPath>
+    </dependency>
+    <dependency><artifactId>junit</artifactId><scope>test</scope></dependency>
+  </dependencies>
+</project>"#,
+        )
+        .unwrap();
+        let profile = profile(
+            root,
+            "java -cp spring-boot.jar com.example.App",
+            Some(spring_spec(LaunchBuildTool::Maven)),
+        );
+
+        let resolved = resolve_task(&profile, &profile.tasks[0]);
+        let command = resolved.launch.unwrap().command;
+        let expected = env::join_paths([
+            PathBuf::from("%classpath"),
+            root.join("src/main/resources/libs/Innorix.jar"),
+            root.join("lib/captcha.jar"),
+        ])
+        .unwrap();
+        assert!(
+            command.contains(&format!("-classpath {} ", expected.to_string_lossy())),
+            "{command}"
+        );
+        assert!(command.contains("-Dexec.classpathScope=runtime"));
+        for skipped in ["managed.jar", "old.jar", "unknown.jar"] {
+            assert!(!command.contains(skipped), "{command}");
+        }
     }
 
     #[test]

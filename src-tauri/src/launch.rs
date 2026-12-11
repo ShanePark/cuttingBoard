@@ -726,6 +726,21 @@ impl LaunchManager {
         }
     }
 
+    /// Forgets the finished run of a task removed from its profile, as `discard_profile` does for a
+    /// whole profile. Left in place, its state and exit code would reappear on a task added later
+    /// under the same name. A task that is active again is left alone.
+    pub fn discard_stopped_task(&mut self, profile_id: &str, task_name: &str) {
+        self.refresh();
+        let key = task_key(profile_id, task_name);
+        if self
+            .tasks
+            .get(&key)
+            .is_some_and(|runtime| !is_active(&runtime.state))
+        {
+            self.tasks.remove(&key);
+        }
+    }
+
     pub fn profile_is_active(
         &mut self,
         profiles: &[LaunchProfile],
@@ -958,6 +973,23 @@ fn resolved_path(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// The saved task a discovered service answers for, by the same strict match that lets a task
+/// take over an outside process. None when no task, or more than one, matches.
+pub(crate) fn service_launch_task<'a>(
+    profiles: &'a [LaunchProfile],
+    service: &ServiceSnapshot,
+) -> Option<(&'a LaunchProfile, &'a LaunchTask)> {
+    let mut matches = profiles.iter().flat_map(|profile| {
+        profile
+            .tasks
+            .iter()
+            .filter(move |task| task_matches_service(profile, task, service))
+            .map(move |task| (profile, task))
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
 pub(crate) fn task_launch_source(profile: &LaunchProfile, task: &LaunchTask) -> &'static str {
     if task.container_name().is_some() {
         "container"
@@ -1026,9 +1058,7 @@ fn terminate_runtime(runtime: &mut RuntimeTask) -> Result<(), String> {
     loop {
         reap_runtime_leader(runtime, group_id)?;
         if !process_group_has_live_members(group_id)? {
-            runtime.process_group_id = None;
-            runtime.pid = None;
-            return Ok(());
+            return finish_termination(runtime, group_id);
         }
         if std::time::Instant::now() >= term_deadline {
             break;
@@ -1049,9 +1079,7 @@ fn terminate_runtime(runtime: &mut RuntimeTask) -> Result<(), String> {
     loop {
         reap_runtime_leader(runtime, group_id)?;
         if !process_group_has_live_members(group_id)? {
-            runtime.process_group_id = None;
-            runtime.pid = None;
-            return Ok(());
+            return finish_termination(runtime, group_id);
         }
         if std::time::Instant::now() >= kill_deadline {
             break;
@@ -1062,6 +1090,16 @@ fn terminate_runtime(runtime: &mut RuntimeTask) -> Result<(), String> {
     Err(format!(
         "Process group {group_id} still has live processes after SIGKILL."
     ))
+}
+
+/// Clears a runtime whose process group has no live members left. That check skips zombies, so
+/// the leader can exit after the last reap and still be waiting to be reaped. Reap it here: left
+/// for the next refresh, its signal exit status would turn a deliberate stop into a failure.
+fn finish_termination(runtime: &mut RuntimeTask, group_id: u32) -> Result<(), String> {
+    reap_runtime_leader(runtime, group_id)?;
+    runtime.process_group_id = None;
+    runtime.pid = None;
+    Ok(())
 }
 
 fn reap_runtime_leader(runtime: &mut RuntimeTask, group_id: u32) -> Result<(), String> {
@@ -1705,6 +1743,63 @@ mod tests {
         assert_eq!(restarted.state, "running");
         wait_for_listener_count(&marker, 2);
         assert!(unrelated.0.try_wait().unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopped_task_stays_stopped_when_its_leader_exits_after_the_last_reap() {
+        use std::os::unix::process::CommandExt;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let child = std::process::Command::new("sh")
+            .args(["-c", "kill -TERM $$"])
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let group_id = child.id();
+        // Wait until the leader is an unreaped zombie, which the liveness check skips: the state
+        // terminate_runtime sees when the leader exits between its reap and that check.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while process_group_has_live_members(group_id).unwrap() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "test process did not exit"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let key = task_key("profile", "web");
+        let mut manager = ManagedTestGuard(LaunchManager {
+            tasks: HashMap::from([(
+                key.clone(),
+                RuntimeTask {
+                    child: Some(child),
+                    pid: Some(group_id),
+                    process_group_id: Some(group_id),
+                    state: "stopping".into(),
+                    started_at: Some(now_epoch()),
+                    exit_code: None,
+                    exit_success: None,
+                    message: None,
+                    log_path: temporary.path().join("profile-web.log"),
+                },
+            )]),
+            log_sources: LogSourceCache::default(),
+            prepare_cache: PrepareCache::default(),
+            operations: ControlState::default(),
+        });
+
+        let runtime = manager.tasks.get_mut(&key).unwrap();
+        finish_termination(runtime, group_id).unwrap();
+        assert!(runtime.child.is_none());
+        runtime.state = "stopped".into();
+        manager.refresh();
+
+        let runtime = manager.tasks.get(&key).unwrap();
+        assert_eq!(runtime.state, "stopped");
+        assert_eq!(runtime.exit_success, Some(false));
     }
 
     #[test]
