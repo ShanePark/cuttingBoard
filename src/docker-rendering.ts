@@ -151,13 +151,9 @@ export function renderContainerTile(container: ContainerInfo, ordinal: number | 
       ${showActions ? "" : detailsButton}
       <div class="tile-top">
         <span class="icon-well service-icon" aria-hidden="true">${renderTileOrdinal(ordinal, ordinalTotal)}${techIcon(imageTech(container.image), 44)}<span class="status-pip state-${busy ? "busy" : running ? "running" : "idle"}"></span></span>
-        ${renderTileHeading(container.name)}
-        ${showActions ? `<div class="service-card-actions">${detailsButton}${actionButton}</div>` : actionButton}
+        ${renderTileHeading(container.name, `<span class="metric metric-state ${busy ? "is-busy" : running ? "is-running" : "is-stopped"}" title="Container state">${uiIcon("docker", 13)}<span class="sr-only">State </span><span data-container-status-text>${h(ellipsis(stateText, 30))}</span></span>`)}
       </div>
-      <div class="tile-metrics">
-        <span class="metric metric-state ${busy ? "is-busy" : running ? "is-running" : "is-stopped"}" title="Container state">${uiIcon("docker", 13)}<span class="sr-only">State </span><span data-container-status-text>${h(ellipsis(stateText, 30))}</span></span>
-      </div>
-      ${renderTileFoot(dockerTilePorts(container), "No published ports", "", (port, label) => {
+      ${renderTileFoot(dockerTilePorts(container), "No published ports", "", showActions ? `${detailsButton}${actionButton}` : "", (port, label) => {
         const url = containerBrowserUrl(container, port);
         if (!url) return null;
         return `<button type="button" class="port-chip port-chip-link" data-tile-action data-action="open-container-port" data-container-id="${h(container.id)}" data-port="${port}" aria-label="Open ${h(url)} in browser" title="Open ${h(url)}">${h(label)}${uiIcon("external", 11)}</button>`;

@@ -9,16 +9,17 @@
   border-bottom: 1px solid var(--hairline);
   background: var(--canvas);
 }
-/* Page navigation, not a filter: the tabs sit on the toolbar's bottom edge and the active one is
-   underlined there, so the board below reads as its page. */
 .tabs {
   min-width: 0;
-  align-self: stretch;
+  align-self: center;
   display: flex;
   flex: 0 1 auto;
-  align-items: stretch;
+  align-items: center;
   gap: 4px;
-  margin-bottom: -1px;
+  padding: 3px;
+  border: 1px solid var(--hairline);
+  border-radius: 11px;
+  background: var(--panel);
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -30,18 +31,18 @@
   align-items: center;
   justify-content: center;
   gap: 7px;
+  height: 32px;
   padding: 0 10px;
   border: 0;
-  border-radius: 0;
+  border-radius: 7px;
   background: transparent;
   color: var(--text-dim);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: color 120ms ease;
+  transition: color 120ms ease, background-color 120ms ease;
 }
-.tab::after { content: ""; position: absolute; right: 8px; bottom: 0; left: 8px; height: 2px; border-radius: var(--radius-pill) var(--radius-pill) 0 0; background: transparent; transition: background-color 120ms ease; }
 .tab > .ui-icon { width: 16px; height: 16px; flex-basis: 16px; color: inherit; }
 .tab > span:not(.tab-count) { line-height: 1; }
 .tab .tab-count {
@@ -53,17 +54,15 @@
   padding: 0 5px;
   border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--text-dim) 16%, transparent);
-  color: var(--text-dim);
+  color: var(--text-muted);
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.tab:hover { color: var(--text-muted); }
-.tab:hover::after { background: var(--border); }
-.tab:focus-visible { z-index: 1; color: var(--text); outline-offset: -8px; }
-.tab.is-active { z-index: 1; color: var(--text); font-weight: 600; }
-.tab.is-active::after { background: var(--text); }
-.tab.is-active .tab-count { background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text-muted); }
+.tab:hover { color: var(--text); background: var(--surface-hover); }
+.tab:focus-visible { z-index: 1; color: var(--text); outline-offset: -2px; }
+.tab.is-active { z-index: 1; background: var(--accent-dim); color: var(--accent); font-weight: 600; }
+.tab.is-active .tab-count { background: var(--accent); color: var(--on-accent); }
 .toolbar-actions {
   display: inline-flex;
   flex: 0 0 auto;
@@ -73,23 +72,28 @@
 }
 .system-metrics {
   min-width: 0;
-  min-height: 28px;
+  min-height: 32px;
   display: inline-flex;
   flex: 0 1 auto;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
   margin-right: 4px;
   padding: 0 10px;
-  border-radius: var(--radius-pill);
-  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
   color: var(--text-dim);
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.system-metric-value { color: var(--text); }
-.system-metrics-separator { color: var(--text-dim); opacity: .6; }
+/* Values retain their width as resource usage changes. The gauge is decorative. */
+.system-metric { display: inline-flex; align-items: center; gap: 4px; }
+.system-metric::before { content: ""; width: 14px; height: 14px; flex: 0 0 14px; border-radius: 50%; background: conic-gradient(var(--metric-color, var(--accent)) var(--metric-progress, 0%), var(--border) 0); -webkit-mask: radial-gradient(transparent 45%, #000 49%); mask: radial-gradient(transparent 45%, #000 49%); }
+.system-metric[data-system-metric="memory"] { --metric-color: var(--web); }
+.system-metric-value { min-width: 4ch; color: var(--text); text-align: right; }
+.system-metrics-separator { display: none; }
 .gear-button,
 .update-button,
 .window-control {
@@ -141,7 +145,7 @@
   align-content: start;
   align-items: start;
   gap: calc(12px - 4px * var(--tile-density));
-  padding: calc(4px - 4px * var(--tile-density)) var(--page-inset) 12px;
+  padding: 12px var(--page-inset);
 }
 .service-section {
   grid-column: span var(--section-span, 1);
@@ -153,8 +157,8 @@
   box-shadow: var(--shadow-panel);
 }
 .section-header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; min-height: 28px; margin: 0 2px calc(10px - 2px * var(--tile-density)); }
-.section-accent { flex: 0 0 3px; width: 3px; height: 12px; border-radius: var(--radius-pill); background: var(--other); }
-.section-header h2 { display: flex; flex: 1 1 0; align-items: center; gap: 8px; min-width: 0; margin: 0; overflow: hidden; color: var(--text); font-size: 13px; line-height: 1.2; font-weight: 600; letter-spacing: 0; white-space: nowrap; }
+.section-accent { flex: 0 0 3px; width: 3px; height: 16px; border-radius: var(--radius-pill); background: var(--other); }
+.section-header h2 { display: flex; flex: 1 1 0; align-items: center; gap: 8px; min-width: 0; margin: 0; overflow: hidden; color: var(--text); font-size: 14px; line-height: 1.25; font-weight: 600; letter-spacing: 0; white-space: nowrap; }
 /* The name gives up room to the count, which stays whole however narrow the header gets. */
 .group-title-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .section-count {
@@ -235,15 +239,16 @@
   flex-direction: column;
   gap: calc(10px - 4px * var(--tile-density));
   padding: calc(12px - 2px * var(--tile-density)) calc(12px - 2px * var(--tile-density)) calc(10px - 2px * var(--tile-density));
-  border: 1px solid transparent;
+  border: 1px solid var(--hairline);
   border-radius: calc(var(--radius-lg) - 4px * var(--tile-density));
   background-color: var(--tile-surface);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--shadow) 30%, transparent);
   transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
 }
 .service-tile:hover { --tile-surface: color-mix(in srgb, var(--surface-hover) 55%, var(--surface)); border-color: var(--hairline); box-shadow: 0 2px 8px color-mix(in srgb, var(--shadow) 50%, transparent); }
 .service-tile:has(.tile-details-button:focus-visible) { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim); }
-.service-tile.is-busy { opacity: .82; }
-.service-tile.is-selected { --tile-surface: var(--surface-alt); border-color: color-mix(in srgb, var(--accent) 60%, transparent); }
+.service-tile.is-busy { border-color: color-mix(in srgb, var(--warning) 45%, var(--hairline)); }
+.service-tile.is-selected { --tile-surface: color-mix(in srgb, var(--accent) 9%, var(--surface)); border-color: var(--accent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent); }
 .service-tile.is-selected:hover { --tile-surface: color-mix(in srgb, var(--surface-hover) 60%, var(--surface-alt)); }
 .tile-details-button { position: absolute; z-index: 0; inset: 0; padding: 0; border: 0; border-radius: inherit; background: transparent; cursor: pointer; outline: none; }
 .service-tile > *:not(.tile-details-button) { position: relative; z-index: 1; pointer-events: none; }
@@ -259,8 +264,8 @@
   position: absolute;
   z-index: 2;
   right: auto;
-  bottom: -6px;
-  left: -6px;
+  bottom: -3px;
+  left: -3px;
   min-width: calc(22px - 4px * var(--tile-density));
   height: calc(22px - 4px * var(--tile-density));
   display: inline-flex;
@@ -295,13 +300,10 @@
 /* The generic icon sized by its own markup still has to follow the well it sits in. */
 .icon-well > .ui-icon { width: calc(var(--tech-icon-size) * .57); height: calc(var(--tech-icon-size) * .57); flex-basis: calc(var(--tech-icon-size) * .57); }
 .status-pip { position: absolute; right: -3px; bottom: -3px; width: 12px; height: 12px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 2.5px var(--tile-surface, var(--surface)); }
-.status-pip::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: inherit; animation: pip-pulse 2.6s ease-out infinite; }
 .status-pip.state-limited { background: var(--warning); }
 .status-pip.state-busy { background: var(--warning); }
 .status-pip.state-idle { background: var(--text-dim); }
 .status-pip.state-external { background: var(--violet); }
-.status-pip.state-idle::after, .status-pip.state-busy::after { animation: none; opacity: 0; }
-@keyframes pip-pulse { 0% { opacity: .55; transform: scale(1); } 70%, 100% { opacity: 0; transform: scale(2.2); } }
 
 .tile-name {
   display: -webkit-box;
@@ -310,7 +312,7 @@
   margin: 0;
   overflow: hidden;
   color: var(--text);
-  font-size: calc(15px - 2px * var(--tile-density));
+  font-size: calc(15px - 1px * var(--tile-density));
   line-height: calc(19px - 3px * var(--tile-density));
   font-weight: 600;
   letter-spacing: -.01em;
@@ -326,15 +328,12 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: calc(4px - 1px * var(--tile-density)) calc(14px - 4px * var(--tile-density));
-  padding: calc(6px - 1px * var(--tile-density)) calc(10px - 2px * var(--tile-density));
-  /* Transparent so state rules elsewhere can draw the edge without shifting the strip. */
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  /* Translucent like the port chips, so the strip brightens with the card on hover instead of staying behind. */
-  background: color-mix(in srgb, var(--text) 4%, transparent);
+  gap: 4px 12px;
+  margin-top: 6px;
+  min-width: 0;
 }
 .metric { min-width: 0; display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.metric > [data-container-status-text] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .metric .ui-icon { color: var(--text-dim); }
 .metric-uptime.is-fresh, .metric-uptime.is-fresh .ui-icon { color: var(--accent); }
 .is-busy .metric-uptime, .is-busy .metric-uptime .ui-icon { color: var(--warning); }
@@ -343,8 +342,8 @@
 .metric-state.is-busy { color: var(--warning); }
 .metric-state.is-external { color: var(--violet); }
 
-.tile-foot { min-height: calc(28px - 4px * var(--tile-density)); margin-top: auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-.port-row { min-width: 0; display: flex; align-items: center; gap: 4px; }
+.tile-foot { min-height: 37px; margin-top: auto; padding-top: 8px; border-top: 1px solid var(--hairline); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.port-row { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .port-chip {
   height: 20px;
   display: inline-flex;
@@ -352,7 +351,7 @@
   justify-content: center;
   padding: 0 7px;
   border: 0;
-  border-radius: var(--radius-pill);
+  border-radius: 5px;
   /* A translucent neutral reads the same on every card fill; only the text carries the category. */
   background: color-mix(in srgb, var(--text) 7%, transparent);
   color: color-mix(in srgb, var(--cat, var(--other)) 70%, var(--text));
@@ -361,8 +360,8 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.port-chip-link { appearance: none; gap: 4px; color: var(--accent); cursor: pointer; pointer-events: auto; transition: background-color 120ms ease, color 120ms ease; }
-.port-chip-link:hover, .port-chip-link:focus-visible { background: var(--accent-dim); color: var(--accent-hover); }
+.port-chip-link { appearance: none; height: 24px; background: var(--accent-dim); gap: 4px; color: var(--accent-hover); cursor: pointer; pointer-events: auto; transition: background-color 120ms ease, color 120ms ease; }
+.port-chip-link:hover, .port-chip-link:focus-visible { background: var(--accent); color: var(--on-accent); }
 .port-overflow { color: var(--text-dim); }
 .no-port-label { color: var(--text-dim); font-size: 11px; }
 .service-link {
@@ -435,5 +434,4 @@
 @media (prefers-reduced-motion: reduce) {
   .tab, .gear-button, .update-button, .group-title-button, .section-action, .info-button, .icon-only-button,
   .service-tile, .port-chip-link, .service-link, .stop-button { transition: none; }
-  .status-pip::after { animation: none; opacity: 0; }
 }

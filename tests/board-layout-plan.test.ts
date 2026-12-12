@@ -120,8 +120,9 @@ test("goes compact once a board would overflow its height", () => {
 });
 
 test("stays roomy for a board that only fits roomy in a taller window", () => {
-  // [9] fills 579px roomy; a short window that cannot hold that goes compact instead.
+  // Three 133px cards, two 8px gaps, the 64px section header and padding, and 24px board padding.
   assert.equal(planBoardLayout({ tileCounts: [9], width: at(1080), availableHeight: HEIGHT }).compact, false);
+  assert.equal(planBoardLayout({ tileCounts: [9], width: at(1080), availableHeight: 503 }).compact, false);
   assert.equal(planBoardLayout({ tileCounts: [9], width: at(1080), availableHeight: 480 }).compact, true);
 });
 

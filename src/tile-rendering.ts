@@ -32,11 +32,9 @@ export function renderSharedServiceCard(options: SharedServiceCardOptions): stri
       ${options.overlayMarkup ?? ""}
       <div class="tile-top">
         <span class="icon-well service-icon" aria-hidden="true">${renderTileOrdinal(options.ordinal, options.ordinalTotal)}${options.iconMarkup}<span class="status-pip state-${options.pipClass}"></span></span>
-        ${renderTileHeading(options.title)}
-        ${options.controlsMarkup ? `<div class="service-card-actions">${options.controlsMarkup}</div>` : ""}
+        ${renderTileHeading(options.title, options.metricsMarkup)}
       </div>
-      <div class="tile-metrics">${options.metricsMarkup}</div>
-      ${renderTileFoot(options.ports, options.emptyPortLabel, options.trailingMarkup ?? "")}
+      ${renderTileFoot(options.ports, options.emptyPortLabel, options.trailingMarkup ?? "", options.controlsMarkup)}
     </article>`;
 }
 
@@ -55,22 +53,22 @@ export function renderTileOrdinal(ordinal?: number, total?: number): string {
   return `<span class="tile-ordinal" title="Item ${ordinal} of ${total}" aria-label="Item ${ordinal} of ${total}">${ordinal}</span>`;
 }
 
-// The subtitle carried technology labels in an earlier card layout. Cards now use
-// the title alone, so keeping this helper focused prevents empty placeholder markup.
-export function renderTileHeading(title: string): string {
+export function renderTileHeading(title: string, metricsMarkup: string): string {
   return `<div class="tile-heading">
         <h3 class="tile-name" title="${escapeHtml(title)}">${escapeHtml(title)}</h3>
+        ${metricsMarkup ? `<div class="tile-metrics">${metricsMarkup}</div>` : ""}
       </div>`;
 }
 
-export function renderTileFoot(ports: number[], emptyLabel: string, trailing: string, renderPortLink?: (port: number, label: string) => string | null): string {
+export function renderTileFoot(ports: number[], emptyLabel: string, trailing: string, controlsMarkup = "", renderPortLink?: (port: number, label: string) => string | null): string {
   const labels = portBadgeLabels(ports);
   return `<div class="tile-foot">
         <div class="port-row">
           ${labels.map((label) => renderPortChip(label, ports, renderPortLink)).join("")}
           ${ports.length === 0 ? `<span class="no-port-label port-empty-icon" title="${escapeHtml(emptyLabel)}" aria-label="${escapeHtml(emptyLabel)}">${uiIcon("port", 14)}</span>` : ""}
+          ${trailing}
         </div>
-        ${trailing}
+        ${controlsMarkup ? `<div class="service-card-actions">${controlsMarkup}</div>` : ""}
       </div>`;
 }
 

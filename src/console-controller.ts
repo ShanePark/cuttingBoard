@@ -98,7 +98,7 @@ const CONSOLE_SEARCH_HIGHLIGHT_CHUNK = 512;
 export class ConsoleController {
   private readonly context: ConsoleControllerContext;
   private activeBottomPanel: BottomPanelId | null = "console";
-  private consoleHeight = DEFAULT_CONSOLE_HEIGHT;
+  private consoleHeight: number | null = null;
   private consoleFollow = true;
   private readonly logPresentations = new Map<string, ConsoleLogPresentation>();
   private readonly pendingOutputScrolls = new WeakSet<HTMLElement>();
@@ -1094,9 +1094,10 @@ export class ConsoleController {
     return Math.max(MIN_CONSOLE_HEIGHT, this.context.elements.workspace.clientHeight - MIN_BOARD_HEIGHT);
   }
 
-  // The requested height is kept as is so the console returns to it when the window grows again.
+  // Keep manual sizing across window resizes; otherwise leave most of the workspace for the board.
   private appliedConsoleHeight(): number {
-    return Math.round(Math.min(Math.max(this.consoleHeight, MIN_CONSOLE_HEIGHT), this.maxConsoleHeight()));
+    const requested = this.consoleHeight ?? Math.min(DEFAULT_CONSOLE_HEIGHT, this.context.elements.workspace.clientHeight * .36);
+    return Math.round(Math.min(Math.max(requested, MIN_CONSOLE_HEIGHT), this.maxConsoleHeight()));
   }
 
   private patchOutput(output: HTMLElement, patch: ConsoleOutputPatch): void {

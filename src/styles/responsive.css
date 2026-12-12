@@ -1,16 +1,13 @@
 @media (max-width: 650px) {
   :root { --page-inset: 10px; }
   .toolbar { gap: 8px; }
-  .tab { min-width: 0; gap: 6px; padding: 0 10px; font-size: 12px; }
+  .tab { min-width: 0; gap: 5px; padding: 0 7px; font-size: 12px; }
   .tab .tab-count { min-width: 18px; height: 18px; padding-inline: 5px; font-size: 10px; }
-  .system-metrics { gap: 4px; padding-inline: 8px; font-size: 10px; }
+  .system-metrics { gap: 8px; margin-right: 0; padding-inline: 7px; font-size: 10px; }
+  .system-metric { gap: 3px; }
+  .system-metric::before { width: 12px; height: 12px; flex-basis: 12px; }
   .tile-grid { grid-template-columns: minmax(0, 1fr); }
   .task-list { grid-template-columns: minmax(0, 1fr); }
-  .settings-section-heading { flex-wrap: wrap; }
-  .interval-control { width: 100%; margin: 4px 0 0; }
-  .interval-options { display: flex; width: 100%; }
-  .interval-choice { flex: 1 1 0; }
-  .interval-choice span { width: 100%; min-width: 0; padding: 0 5px; }
   .launch-profile-header { align-items: flex-start; flex-wrap: wrap; row-gap: 8px; }
   .launch-profile-heading { flex: 1 1 200px; }
   .launch-profile-actions { flex: 1 1 100%; justify-content: flex-end; margin-left: 0; }
@@ -24,15 +21,30 @@
   .modal-header { padding-inline: 16px; }
   .modal-body { padding-inline: 16px; }
   .modal-footer { padding: 12px 16px; }
-  .settings-section { padding: 14px; }
-  .theme-options { grid-template-columns: 1fr; }
   .modal-actions > button { flex: 1 1 140px; }
+  .settings-footer > button { flex: 0 0 auto; }
   .update-progress-backdrop { padding: 10px; }
   .update-progress-dialog { width: min(100%, calc(100vw - 20px)); max-height: calc(100dvh - 20px); padding: 20px 16px; }
 }
 /* The Linux window controls and the macOS traffic-light inset take toolbar room, so narrow
    windows keep the tab icons and counts and drop the labels (each tab keeps its title). */
-@media (max-width: 720px) {
+@media (max-width: 800px) {
   :root[data-platform="linux"] .tab-label,
   :root[data-platform="macos"] .tab-label { display: none; }
+}
+
+@media (max-height: 550px) {
+  .modal:has(#settings-form) .modal-header { min-height: 44px; }
+  .settings-section { padding-block: 8px; }
+  .settings-section-heading { margin-bottom: 5px; }
+  .theme-preview { height: 60px; }
+  .theme-choice-label { padding: 6px 3px 2px; }
+  .theme-window { grid-template-rows: 12px minmax(0, 1fr) 14px; gap: 3px; padding: 0 4px 4px; }
+  .theme-window-board { padding: 2px; }
+  .theme-window-card { grid-template-rows: 5px 3px; gap: 2px; padding: 2px; }
+  .theme-window-console { gap: 2px; padding: 2px 4px; }
+  .theme-window-console i { height: 1px; }
+  .settings-about { padding-block: 6px; }
+  .settings-note { margin-top: 2px; }
+  .settings-footer.modal-footer { padding-block: 6px; }
 }

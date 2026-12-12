@@ -313,7 +313,7 @@ export function renderServiceLogOutput(service: ServiceSnapshot | null, context:
     : "";
   if (log.trim()) return `${notice}<textarea class="console-log" aria-readonly="true" spellcheck="false" wrap="soft" aria-label="Log output">${h(log)}</textarea>`;
   if (unavailable) {
-    return `${notice}<div class="console-message is-external"><span class="console-message-icon">${uiIcon("warning", 18)}</span><strong>Service output is unavailable</strong><span>${h(message || "The service does not expose a readable stdout or stderr log source.")}</span></div>`;
+    return `<div class="console-message is-external"><span class="console-message-icon">${uiIcon("warning", 18)}</span><strong>Service output is unavailable</strong><span>${h(message || "The service does not expose a readable stdout or stderr log source.")}</span></div>`;
   }
   return `<div class="console-message"><span class="console-message-icon">${uiIcon("log", 18)}</span><strong>No logs available</strong><span>This service has not produced any output yet.</span></div>`;
 }

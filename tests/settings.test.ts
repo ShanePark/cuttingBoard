@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { updateSettingsFromRadio } from "../src/settings.ts";
+import { updateSettingsFromControl } from "../src/settings.ts";
 import type { UiSettings } from "../src/types.ts";
 
 const settings: UiSettings = {
@@ -14,7 +14,7 @@ const settings: UiSettings = {
 };
 
 test("updates one selected setting while preserving window settings", () => {
-  const updated = updateSettingsFromRadio(settings, "theme_mode", "light");
+  const updated = updateSettingsFromControl(settings, "theme_mode", "light");
 
   assert.deepEqual(updated, {
     ...settings,
@@ -23,11 +23,18 @@ test("updates one selected setting while preserving window settings", () => {
 });
 
 test("normalizes selected scan intervals to the supported range", () => {
-  assert.equal(updateSettingsFromRadio(settings, "scan_interval_ms", "30000").scan_interval_ms, 30000);
-  assert.equal(updateSettingsFromRadio(settings, "scan_interval_ms", "100").scan_interval_ms, 500);
-  assert.equal(updateSettingsFromRadio(settings, "scan_interval_ms", "120000").scan_interval_ms, 60000);
+  assert.equal(updateSettingsFromControl(settings, "scan_interval_ms", "30000").scan_interval_ms, 30000);
+  assert.equal(updateSettingsFromControl(settings, "scan_interval_ms", "100").scan_interval_ms, 500);
+  assert.equal(updateSettingsFromControl(settings, "scan_interval_ms", "120000").scan_interval_ms, 60000);
+});
+
+test("preserves a custom scan interval and unrelated settings", () => {
+  assert.deepEqual(updateSettingsFromControl(settings, "scan_interval_ms", "7500"), {
+    ...settings,
+    scan_interval_ms: 7500
+  });
 });
 
 test("rejects unknown settings fields", () => {
-  assert.throws(() => updateSettingsFromRadio(settings, "unknown", "value"), /Invalid settings option/);
+  assert.throws(() => updateSettingsFromControl(settings, "unknown", "value"), /Invalid settings option/);
 });

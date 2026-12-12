@@ -2,7 +2,7 @@ import type { ThemeMode, UiSettings } from "./types";
 
 const THEME_MODES: readonly ThemeMode[] = ["dark", "light", "system"];
 
-export function updateSettingsFromRadio(
+export function updateSettingsFromControl(
   settings: UiSettings,
   name: string,
   value: string

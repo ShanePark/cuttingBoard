@@ -20,7 +20,7 @@ import { createListScroll } from "./list-scroll";
 import { openModal, closeModal as closeModalView, trapModalFocus } from "./modal";
 import { createModalForms, SOURCE_URL } from "./modal-forms";
 import { createServiceConsoleData } from "./service-console-data";
-import { updateSettingsFromRadio } from "./settings";
+import { updateSettingsFromControl } from "./settings";
 import { createUpdateController, UPDATE_CHECK_INTERVAL_MS } from "./update-controller";
 import { createUpdateProgressView, type UpdateProgressEvent } from "./update-progress";
 import { detectWindowPlatform, runWindowAction, trackMaximizedState } from "./window-controls";
@@ -503,14 +503,19 @@ async function refreshSystemMetrics(): Promise<void> {
 }
 
 function updateSystemMetrics(metrics: SystemMetrics | null): void {
-  const valueText = (value: number | null | undefined): string =>
-    value === null || value === undefined || !Number.isFinite(value) ? "—" : `${Math.round(value)}%`;
-  const cpuText = valueText(metrics?.cpu_percent);
-  const memoryText = valueText(metrics?.memory_percent);
-  const cpuValue = systemMetricsElement.querySelector<HTMLElement>('[data-system-metric-value="cpu"]');
-  const memoryValue = systemMetricsElement.querySelector<HTMLElement>('[data-system-metric-value="memory"]');
-  if (cpuValue && cpuValue.textContent !== cpuText) cpuValue.textContent = cpuText;
-  if (memoryValue && memoryValue.textContent !== memoryText) memoryValue.textContent = memoryText;
+  function updateMetric(name: "cpu" | "memory", value: number | null | undefined): string {
+    const percent = value != null && Number.isFinite(value) ? Math.round(value) : null;
+    const text = percent === null ? "—" : `${percent}%`;
+    const metric = systemMetricsElement.querySelector<HTMLElement>(`[data-system-metric="${name}"]`);
+    const label = metric?.querySelector<HTMLElement>("[data-system-metric-value]");
+    if (metric && label && label.textContent !== text) {
+      label.textContent = text;
+      metric.style.setProperty("--metric-progress", `${Math.min(100, Math.max(0, percent ?? 0))}%`);
+    }
+    return text;
+  }
+  const cpuText = updateMetric("cpu", metrics?.cpu_percent);
+  const memoryText = updateMetric("memory", metrics?.memory_percent);
   systemMetricsElement.setAttribute("aria-label", `System resource usage: CPU ${cpuText}, memory ${memoryText}`);
 }
 
@@ -1093,10 +1098,12 @@ async function handleClick(event: Event): Promise<void> {
 }
 
 function handleChange(event: Event): void {
-  const target = event.target instanceof HTMLInputElement ? event.target : null;
-  if (!settingsReady || !target || target.type !== "radio" || !target.checked || !target.closest("#settings-form")) return;
+  const target = event.target;
+  if (!settingsReady || !(target instanceof HTMLInputElement || target instanceof HTMLSelectElement) || !target.closest("#settings-form")) return;
+  if (target instanceof HTMLInputElement && (target.type !== "radio" || !target.checked)) return;
+  if (target instanceof HTMLSelectElement && target.name !== "scan_interval_ms") return;
   try {
-    settings = updateSettingsFromRadio(settings, target.name, target.value);
+    settings = updateSettingsFromControl(settings, target.name, target.value);
     applyTheme(settings.theme_mode);
     installTimers();
     render(true);
@@ -1108,6 +1115,7 @@ function handleChange(event: Event): void {
 
 function queueSettingsSave(nextSettings: UiSettings): void {
   const requestId = ++settingsSaveRequestId;
+  updateSettingsSaveStatus("Saving…");
   settingsSaveQueue = settingsSaveQueue.then(async () => {
     try {
       const saved = await api.saveSettings(nextSettings);
@@ -1117,13 +1125,21 @@ function queueSettingsSave(nextSettings: UiSettings): void {
       applyTheme(settings.theme_mode);
       installTimers();
       render(true);
-      toast("Settings saved.");
+      if (!updateSettingsSaveStatus("Changes saved.")) toast("Settings saved.");
     } catch (error) {
       if (requestId !== settingsSaveRequestId) return;
       rollbackSettingsToPersisted();
+      updateSettingsSaveStatus("Changes weren’t saved.");
       toast(messageOf(error), true);
     }
   });
+}
+
+function updateSettingsSaveStatus(message: string): boolean {
+  const status = document.getElementById("settings-save-status");
+  if (!status) return false;
+  status.textContent = message;
+  return true;
 }
 
 function rollbackSettingsToPersisted(): void {
@@ -1139,8 +1155,9 @@ function syncSettingsForm(): void {
   if (!form) return;
   form.querySelectorAll<HTMLInputElement>("input[type='radio']").forEach((input) => {
     if (input.name === "theme_mode") input.checked = input.value === settings.theme_mode;
-    else if (input.name === "scan_interval_ms") input.checked = Number(input.value) === settings.scan_interval_ms;
   });
+  const interval = form.querySelector<HTMLSelectElement>('select[name="scan_interval_ms"]');
+  if (interval) interval.value = String(settings.scan_interval_ms);
 }
 
 async function chooseProfileRoot(): Promise<void> {

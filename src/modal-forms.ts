@@ -57,7 +57,7 @@ export function createModalForms(context: ModalFormsContext) {
     if (!task) throw new Error("The launch task no longer exists.");
     const snapshot = context.snapshotFor(profile.id, taskName);
     const matchedService = matchedServiceForTask(profile, task, context.getServices());
-    context.openModal(task.name, renderTaskDetails(profile, task, snapshot, matchedService, context.getContainers()));
+    context.openModal("Task details", renderTaskDetails(profile, task, snapshot, matchedService, context.getContainers()));
   }
 
   function showInfo(kind: string): void {
@@ -75,7 +75,7 @@ export function createModalForms(context: ModalFormsContext) {
   }
 
   function showServiceDetails(service: ServiceSnapshot): void {
-    context.openModal(service.display_name, renderServiceDetails(service));
+    context.openModal("Service details", renderServiceDetails(service));
   }
 
   function showContainerDetails(container: ContainerInfo): void {
@@ -88,25 +88,25 @@ export function createModalForms(context: ModalFormsContext) {
     const intervalChoices = [...new Set([1000, 2000, 5000, 10000, 30000, settings.scan_interval_ms])].sort((a, b) => a - b);
     context.openModal("Settings", `<form id="settings-form" class="settings-form" onsubmit="return false">
     <section class="settings-section" aria-labelledby="appearance-heading">
-      <div class="settings-section-heading"><span class="settings-heading-icon">${uiIcon("theme", 20)}</span><div class="settings-heading-copy"><h3 id="appearance-heading">Appearance</h3></div><button class="info-button icon-only-button settings-info-button" type="button" data-action="toggle-settings-info" data-info-kind="appearance" data-info-target="settings-info-appearance" aria-expanded="false" aria-controls="settings-info-appearance" aria-label="About appearance settings" title="About appearance settings">${uiIcon("info", 16)}</button></div>
+      <div class="settings-section-heading"><div class="settings-heading-copy"><h3 id="appearance-heading">Appearance</h3></div><button class="info-button icon-only-button settings-info-button" type="button" data-action="toggle-settings-info" data-info-kind="appearance" data-info-target="settings-info-appearance" aria-expanded="false" aria-controls="settings-info-appearance" aria-label="About appearance settings" title="About appearance settings">${uiIcon("info", 16)}</button></div>
       <p id="settings-info-appearance" class="settings-inline-info" hidden>Choose whether Cutting Board follows the system theme or always uses a light or dark appearance.</p>
       <fieldset class="choice-fieldset"><legend class="sr-only">Theme</legend><div class="theme-options">
         ${themeChoice("system", "System", "Follow your device", settings.theme_mode)}${themeChoice("light", "Light", "Bright and clear", settings.theme_mode)}${themeChoice("dark", "Dark", "Easy on the eyes", settings.theme_mode)}
       </div></fieldset>
     </section>
-    <section class="settings-section" aria-labelledby="scanning-heading">
-      <div class="settings-section-heading"><span class="settings-heading-icon">${uiIcon("scan", 20)}</span><div class="settings-heading-copy"><h3 id="scanning-heading">Scanning</h3></div><button class="info-button icon-only-button settings-info-button" type="button" data-action="toggle-settings-info" data-info-kind="scanning" data-info-target="settings-info-scanning" aria-expanded="false" aria-controls="settings-info-scanning" aria-label="About scanning settings" title="About scanning settings">${uiIcon("info", 16)}</button></div>
-      <p id="settings-info-scanning" class="settings-inline-info" hidden>This controls how often Cutting Board refreshes the list of running local services. A longer interval uses less CPU.</p>
-      <fieldset class="choice-fieldset interval-control"><legend class="sr-only">Scan interval</legend><div class="interval-options">
-          ${intervalChoices.map((value) => `<label class="interval-choice"><input type="radio" name="scan_interval_ms" value="${value}" ${settings.scan_interval_ms === value ? "checked" : ""}><span>${h(formatInterval(value))}</span></label>`).join("")}
-        </div></fieldset>
+    <section class="settings-section settings-refresh" aria-labelledby="scanning-heading">
+      <div class="settings-refresh-copy"><label id="scanning-heading" for="scan-interval">Auto-refresh</label><p id="scan-interval-hint">Longer intervals use less CPU.</p></div>
+      <div class="settings-refresh-control"><select id="scan-interval" name="scan_interval_ms" aria-describedby="scan-interval-hint">
+        ${intervalChoices.map((value) => `<option value="${value}" ${settings.scan_interval_ms === value ? "selected" : ""}>${h(formatInterval(value))}</option>`).join("")}
+      </select>${uiIcon("chevronDown", 14)}</div>
     </section>
-    <section class="settings-section" aria-labelledby="about-heading">
-      <div class="settings-section-heading"><span class="settings-heading-icon">${uiIcon("info", 20)}</span><div class="settings-heading-copy"><h3 id="about-heading">About</h3><p>Cutting Board${appInfo?.version ? ` ${h(appInfo.version)}` : ""}</p></div></div>
-      <button class="source-link" type="button" data-action="open-source" aria-label="View Cutting Board source code on GitHub" title="Open source on GitHub">${uiIcon("github", 20)}<span><strong>View source on GitHub</strong><small>${h(SOURCE_URL.replace("https://", ""))}</small></span>${uiIcon("external", 16)}</button>
-      <p class="settings-note">Settings are stored locally on this device. Cutting Board does not collect telemetry and does not start automatically at login.</p>
+    <section class="settings-section settings-about" aria-label="About Cutting Board">
+      <div class="settings-about-row"><div class="settings-app"><strong>Cutting Board</strong>${appInfo?.version ? `<span class="settings-version">v${h(appInfo.version)}</span>` : ""}</div>
+        <button class="source-link" type="button" data-action="open-source" aria-label="View Cutting Board source code on GitHub" title="Open ${h(SOURCE_URL)}">${uiIcon("github", 16)}<span>GitHub</span>${uiIcon("external", 14)}</button>
+      </div>
+      <p class="settings-note">Settings stay on this device. No telemetry or launch at login.</p>
     </section>
-    <div class="modal-actions"><button class="primary-button" type="button" data-action="close-modal">Done</button></div>
+    <div class="modal-actions settings-footer"><span id="settings-save-status" class="settings-autosave" role="status">Changes save automatically.</span><button class="primary-button" type="button" data-action="close-modal">Done</button></div>
   </form>`);
   }
 
@@ -213,13 +213,17 @@ function readTaskPrepare(value: string | undefined): LaunchTask["prepare"] {
   }
 }
 
+function themePreviewWindow(dark: boolean): string {
+  return `<span class="theme-window${dark ? " theme-window-dark" : ""}"><span class="theme-window-toolbar"><i></i><i></i><i></i></span><span class="theme-window-board"><span class="theme-window-card"><i></i><b></b><b></b></span><span class="theme-window-card"><i></i><b></b><b></b></span></span><span class="theme-window-console"><i></i><i></i><i></i></span></span>`;
+}
+
 export function themeChoice(value: ThemeMode, label: string, description: string, selectedTheme: ThemeMode = "dark"): string {
-  return `<label class="theme-choice" title="${h(description)}"><input type="radio" name="theme_mode" value="${value}" ${selectedTheme === value ? "checked" : ""}><span class="theme-preview theme-preview-${value}" aria-hidden="true"><i></i><i></i><i></i></span><span class="theme-copy"><strong>${label}</strong></span><span class="choice-check">${uiIcon("check", 14)}</span></label>`;
+  return `<label class="theme-choice" title="${h(description)}"><input type="radio" name="theme_mode" value="${value}" ${selectedTheme === value ? "checked" : ""}><span class="theme-preview theme-preview-${value}" aria-hidden="true">${themePreviewWindow(value === "dark")}${value === "system" ? themePreviewWindow(true) : ""}</span><span class="theme-choice-label"><span class="theme-copy"><strong>${label}</strong></span><span class="choice-check">${uiIcon("check", 14)}</span></span></label>`;
 }
 
 export function formatInterval(milliseconds: number): string {
   const seconds = milliseconds / 1000;
-  return `${Number.isInteger(seconds) ? seconds : seconds.toFixed(1)} sec`;
+  return seconds === 1 ? "Every second" : `Every ${seconds} seconds`;
 }
 
 function required(value: string | undefined): string {

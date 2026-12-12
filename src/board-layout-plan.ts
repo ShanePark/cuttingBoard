@@ -29,8 +29,8 @@ type Density = {
 
 // Pixel metrics follow the board CSS at each density; heights were measured on Docker cards and
 // only decide whether a board overflows, so other card kinds being a little taller or shorter is fine.
-const ROOMY: Density = { tileWidth: 300, gap: 12, paddingBlock: 16, sectionChrome: 64, tileHeight: 161, tileGap: 8 };
-const COMPACT: Density = { tileWidth: 248, gap: 8, paddingBlock: 12, sectionChrome: 54, tileHeight: 127, tileGap: 6 };
+const ROOMY: Density = { tileWidth: 300, gap: 12, paddingBlock: 24, sectionChrome: 64, tileHeight: 133, tileGap: 8 };
+const COMPACT: Density = { tileWidth: 248, gap: 8, paddingBlock: 24, sectionChrome: 54, tileHeight: 109, tileGap: 6 };
 
 // The layout reads best with the fewest rows of cards, counting rows within groups and on the
 // board, as long as no group ends in a lone or short last row and no empty space opens inside the
@@ -53,7 +53,7 @@ const SHORT_ROW_COST = 0.6;
 const COMPACT_COST = 0.3;
 // Running past the viewport, per roomy row of overflow: a board that overflows goes compact.
 const OVERFLOW_COST = 3;
-const OVERFLOW_ROW_PX = 169;
+const OVERFLOW_ROW_PX = ROOMY.tileHeight + ROOMY.tileGap;
 // The size on screen stays until the other one is better by this much, so a resize or a card coming
 // or going near a tie never flips the whole board.
 const SWITCH_MARGIN = 0.5;

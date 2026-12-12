@@ -1,20 +1,17 @@
-/* The console height repeats the clamp applied in src/console-controller.ts (MIN 220, DEFAULT 336,
-   board min 140) so a window that shrinks before the resize observer runs still leaves room for
-   the list above it. The console floats as its own panel, --panel-gap below the board and a page inset
-   above the window edge. */
-.launch-console { position: relative; z-index: 10; bottom: auto; min-width: 0; min-height: 0; height: max(220px, min(var(--console-height, 336px), calc(100dvh - 270px))); max-height: 100%; display: flex; flex-direction: column; margin: var(--panel-gap) var(--page-inset) var(--page-inset); overflow: hidden; border: 1px solid var(--hairline); border-radius: var(--panel-radius); background: var(--panel); box-shadow: var(--shadow-panel); }
+/* ConsoleController supplies the clamped height; keeping CSS in sync also keeps the resize ARIA values accurate. */
+.launch-console { position: relative; z-index: 10; bottom: auto; min-width: 0; min-height: 0; height: var(--console-height, 220px); max-height: 100%; display: flex; flex-direction: column; margin: var(--panel-gap) var(--page-inset) var(--page-inset); overflow: hidden; border: 1px solid var(--border); border-radius: var(--panel-radius); background: var(--panel); box-shadow: var(--shadow-panel); }
 /* Minimized, the console is just its header bar and the board takes the height back. */
 .launch-console.is-minimized { height: auto; }
-/* The handle overlays the panel's top edge, so it costs no height; it only shows while it is
-   hovered, focused or dragged. */
+.launch-console.is-minimized .console-resizer { display: none; }
+/* The handle overlays the panel edge so it remains discoverable without changing console height. */
 .console-resizer { position: absolute; z-index: 4; top: 0; right: 0; left: 0; height: 10px; cursor: ns-resize; touch-action: none; }
-.console-resizer::after { content: ""; position: absolute; top: 4px; left: 50%; width: 48px; height: 3px; transform: translateX(-50%); border-radius: var(--radius-pill); background: var(--accent); opacity: 0; transition: opacity 120ms ease; }
-.console-resizer:hover::after, .console-resizer:focus-visible::after { opacity: 1; }
+.console-resizer::after { content: ""; position: absolute; top: 4px; left: 50%; width: 48px; height: 3px; transform: translateX(-50%); border-radius: var(--radius-pill); background: var(--text-dim); opacity: .5; transition: opacity 120ms ease, background-color 120ms ease; }
+.console-resizer:hover::after, .console-resizer:focus-visible::after { background: var(--accent); opacity: 1; }
 .console-resizer:focus-visible { outline: 0; }
 body.is-console-resizing { cursor: ns-resize; }
-body.is-console-resizing .console-resizer::after { opacity: 1; }
+body.is-console-resizing .console-resizer::after { background: var(--accent); opacity: 1; }
 body.is-console-resizing .console-log { user-select: none; }
-.console-header { flex: 0 0 48px; height: 48px; min-height: 48px; display: flex; align-items: center; justify-content: space-between; flex-wrap: nowrap; gap: 8px 16px; overflow: hidden; padding: 0 12px; }
+.console-header { flex: 0 0 48px; height: 48px; min-height: 48px; display: flex; align-items: center; justify-content: space-between; flex-wrap: nowrap; gap: 8px 16px; overflow: hidden; padding: 0 12px; background: color-mix(in srgb, var(--surface) 35%, var(--panel)); }
 .console-title { min-width: 0; flex: 1 1 46%; display: flex; align-items: center; gap: 8px; overflow: hidden; }
 .console-icon { width: 28px; height: 28px; display: grid; flex: 0 0 28px; place-items: center; border-radius: var(--radius-sm); background: var(--surface); color: var(--text-muted); }
 .console-icon.state-running { color: var(--ok); }
@@ -28,7 +25,7 @@ body.is-console-resizing .console-log { user-select: none; }
 .console-toggle .ui-icon { transition: transform 120ms ease; }
 .console-toggle[aria-expanded="false"] .ui-icon { transform: rotate(180deg); }
 .console-meta { display: flex; min-width: 0; flex: 0 0 auto; align-items: center; justify-content: flex-end; gap: 6px; overflow: hidden; color: var(--text-dim); }
-/* State chips stay neutral; only the dot carries the state colour. */
+/* A labelled state and its dot keep status recognisable without relying on colour. */
 .console-state { --console-state-color: var(--text-dim); min-height: 24px; height: auto; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: var(--radius-pill); background: var(--surface); color: var(--text-muted); font-size: 12px; font-weight: 600; white-space: nowrap; }
 .console-state .task-state-dot { flex: 0 0 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--console-state-color); }
 .console-state.state-running { --console-state-color: var(--ok); }
@@ -36,25 +33,25 @@ body.is-console-resizing .console-log { user-select: none; }
 .console-state.state-failed { --console-state-color: var(--danger); color: var(--danger); }
 .console-state.state-external { --console-state-color: var(--violet); }
 .console-output-shell { position: relative; flex: 1 1 auto; min-height: 0; display: flex; overflow: hidden; padding: 0 8px 8px; }
-.console-output { position: relative; flex: 1 1 auto; height: auto; min-height: 0; max-height: none; display: flex; flex-direction: column; overflow: hidden; padding: 12px; border-radius: var(--radius-md); background: var(--surface); color: var(--text-muted); scrollbar-color: var(--border) transparent; scrollbar-width: thin; }
+.console-output { position: relative; flex: 1 1 auto; height: auto; min-height: 0; max-height: none; display: flex; flex-direction: column; overflow-x: hidden; overflow-y: auto; padding: 12px; border-radius: var(--radius-md); background: var(--surface); box-shadow: inset 0 0 0 1px var(--hairline); color: var(--text-muted); scrollbar-color: var(--border) transparent; scrollbar-width: thin; }
 .console-output::-webkit-scrollbar { width: 8px; height: 8px; }
 .console-output::-webkit-scrollbar-track { background: transparent; }
 .console-output::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: var(--radius-pill); background: var(--border); background-clip: padding-box; }
 .console-output:focus-within { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent); }
 /* Ligature shaping (JetBrains Mono and similar) roughly doubles the layout time of a 64 KB log tail, and a log should show its characters literally anyway. */
-.console-log { position: relative; z-index: 1; flex: 1 1 auto; width: 100%; min-height: 0; margin: 0; padding: 0; border: 0; outline: 0; resize: none; color: var(--text-muted); background: transparent; font-family: var(--font-mono); font-size: 12px; line-height: 1.55; font-variant-ligatures: none; white-space: pre-wrap; overflow-x: hidden; overflow-y: auto; overflow-wrap: anywhere; word-break: break-word; user-select: text; cursor: text; caret-color: var(--accent); tab-size: 2; }
+.console-log { position: relative; z-index: 1; flex: 1 1 auto; width: 100%; min-height: 0; margin: 0; padding: 0; border: 0; outline: 0; resize: none; color: var(--text); background: transparent; font-family: var(--font-mono); font-size: 12px; line-height: 1.55; font-variant-ligatures: none; white-space: pre-wrap; overflow-x: hidden; overflow-y: auto; overflow-wrap: anywhere; word-break: break-word; user-select: text; cursor: text; caret-color: var(--accent); tab-size: 2; }
 .console-log:focus-visible { outline: 0; }
 .console-output > .console-alert { flex: 0 0 auto; }
 /* The highlight layer copies the log's computed font metrics in console-controller.ts; keep its own font unset. */
 .console-search-highlights { position: absolute; z-index: 0; box-sizing: border-box; overflow: hidden; pointer-events: none; }
 .console-search-highlight-text { position: absolute; box-sizing: border-box; width: 100%; min-width: 100%; margin: 0; padding: 0; color: transparent; white-space: pre-wrap; overflow: visible; overflow-wrap: anywhere; word-break: break-word; user-select: none; pointer-events: none; }
 .console-search-match { color: transparent; background: color-mix(in srgb, var(--accent) 28%, transparent); }
-.console-search-match.is-current { background: color-mix(in srgb, var(--accent) 58%, transparent); }
+.console-search-match.is-current { background: color-mix(in srgb, var(--accent) 35%, transparent); }
 .console-search-highlight-text::highlight(console-search-match) { color: transparent; background: color-mix(in srgb, var(--accent) 28%, transparent); }
-.console-search-highlight-text::highlight(console-search-current) { color: transparent; background: color-mix(in srgb, var(--accent) 58%, transparent); }
+.console-search-highlight-text::highlight(console-search-current) { color: transparent; background: color-mix(in srgb, var(--accent) 35%, transparent); }
 /* Offsets include the output shell's 8px inset so the bar floats inside the log well. */
-.console-search { position: absolute; z-index: 3; top: 8px; right: 16px; display: flex; align-items: center; gap: 2px; max-width: calc(100% - 32px); padding: 4px; border: 1px solid var(--hairline); border-radius: var(--radius-pill); background: var(--panel); box-shadow: var(--shadow-menu); }
-.console-search-input { width: min(240px, 32vw); min-width: 110px; height: 28px; padding: 0 10px; border: 1px solid transparent; border-radius: var(--radius-pill); background: var(--surface); color: var(--text); font-size: 12px; transition: border-color 120ms ease, box-shadow 120ms ease; }
+.console-search { position: absolute; z-index: 3; top: 8px; right: 16px; display: flex; align-items: center; gap: 2px; max-width: calc(100% - 32px); padding: 4px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--panel); box-shadow: var(--shadow-menu); }
+.console-search-input { width: min(240px, 32vw); min-width: 110px; height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: 12px; transition: border-color 120ms ease, box-shadow 120ms ease; }
 .console-search-input:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim); outline: none; }
 .console-search-count { min-width: 64px; color: var(--text-dim); font-size: 11px; font-variant-numeric: tabular-nums; text-align: center; white-space: nowrap; }
 .console-search.is-empty .console-search-count { color: var(--text-muted); }
@@ -71,9 +68,10 @@ body.is-console-resizing .console-log { user-select: none; }
 .console-jump-bottom > .ui-icon { width: 16px; height: 16px; flex-basis: 16px; }
 .console-jump-bottom[hidden] { display: none; }
 .console-jump-bottom:hover, .console-jump-bottom:focus-visible { background: var(--surface-hover); color: var(--text); }
-.console-message { min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 24px 16px; color: var(--text-dim); text-align: center; font-size: 12px; line-height: 1.5; }
-.console-message strong { color: var(--text-muted); font-size: 13px; font-weight: 600; }
-.console-message-icon { display: grid; place-items: center; width: 32px; height: 32px; margin-bottom: 4px; border-radius: var(--radius-md); background: var(--surface-alt); color: var(--text-dim); }
+.console-message { min-height: 0; flex: 1 0 auto; overflow-wrap: anywhere; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 24px 16px; color: var(--text-dim); text-align: center; font-size: 12px; line-height: 1.5; }
+.console-message > span { max-width: 60ch; }
+.console-message strong { color: var(--text); font-size: 13px; font-weight: 600; }
+.console-message-icon { flex: 0 0 32px; display: grid; place-items: center; width: 32px; height: 32px; margin-bottom: 4px; border-radius: var(--radius-md); background: var(--accent-dim); color: var(--accent); }
 .service-log-spinner { animation: spin .8s linear infinite; }
 .console-message.is-external .console-message-icon { color: var(--violet); }
 .console-message.is-failed .console-message-icon { background: var(--danger-dim); color: var(--danger); }
