@@ -511,7 +511,9 @@ fn serve_connection<F>(mut stream: std::os::unix::net::UnixStream, handler: &F)
 where
     F: Fn(ControlRequest) -> ControlResponse,
 {
-    if stream.set_read_timeout(Some(IO_TIMEOUT)).is_err()
+    // Accepted sockets can inherit the listener's nonblocking mode on macOS.
+    if stream.set_nonblocking(false).is_err()
+        || stream.set_read_timeout(Some(IO_TIMEOUT)).is_err()
         || stream.set_write_timeout(Some(IO_TIMEOUT)).is_err()
         || !peer_user_is_current(&stream)
     {
@@ -1989,23 +1991,29 @@ mod tests {
         let (_temporary, path) = socket_path();
         let _server =
             start_server_at(path.clone(), |_| response(json!({"unexpected": false}))).unwrap();
-        for request in [
+        for mut request in [
             b"{\"op\":\"list\",\"command\":\"rm -rf\"}\n".to_vec(),
-            vec![b'a'; MAX_REQUEST_BYTES + 2],
+            vec![b'a'; MAX_REQUEST_BYTES],
         ] {
+            if request.last() != Some(&b'\n') {
+                request.push(b'\n');
+            }
             let mut client = UnixStream::connect(&path).unwrap();
             client
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
             client.write_all(&request).unwrap();
-            if request.last() != Some(&b'\n') {
-                client.write_all(b"\n").unwrap();
-            }
             let mut line = String::new();
             BufReader::new(client).read_line(&mut line).unwrap();
             let parsed: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
             assert_eq!(parsed["ok"], false);
             assert_eq!(parsed["error"]["code"], "invalid_request");
+            if request.len() > MAX_REQUEST_BYTES {
+                assert_eq!(
+                    parsed["error"]["message"],
+                    "The request exceeds the 65536-byte limit."
+                );
+            }
         }
     }
 
