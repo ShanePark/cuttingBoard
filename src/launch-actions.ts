@@ -36,7 +36,7 @@ export type LaunchActionsContext = {
   renderLaunch: (force?: boolean) => void;
   refreshLaunch: (force?: boolean) => Promise<void>;
   renderHeaderCounts: () => void;
-  hasProfileForm: () => boolean;
+  profileForm: () => HTMLFormElement | null;
   profileFormBaseline: () => string | undefined;
   readProfileForm: (id: string | null) => LaunchProfile | null;
   openModal: typeof openModal;
@@ -249,19 +249,24 @@ export function createLaunchActions(context: LaunchActionsContext) {
   }
 
   async function saveProfileFromModal(id: string | null): Promise<void> {
-    if (!context.hasProfileForm()) return;
+    const form = context.profileForm();
+    const save = form?.closest(".modal")?.querySelector<HTMLButtonElement>('[data-action="save-profile"]');
+    if (!form || !save || save.disabled) return;
     if (id && blocksEditing(findProfile(id))) throw new Error("Stop every task in this profile before editing it.");
     const profile = context.readProfileForm(id);
     if (!profile) return;
     const baseline = context.profileFormBaseline();
+    save.disabled = true;
     try {
       context.setProfiles(await context.api.saveProfile(profile, baseline === undefined ? undefined : JSON.parse(baseline)));
     } catch (error) {
       // The refusal may be that the profile changed, which the board behind the form should show.
       await context.refreshLaunch(true);
       throw error;
+    } finally {
+      save.disabled = false;
     }
-    context.closeModal();
+    if (context.profileForm() === form) context.closeModal();
     context.renderHeaderCounts();
     context.renderLaunch(true);
     context.toast("Launch profile saved.");

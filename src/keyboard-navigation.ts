@@ -26,7 +26,20 @@ export function focusContainerCard(id: string): void {
 
 export function createKeyboardNavigation(context: KeyboardNavigationContext) {
   const handleKeyboard = (event: KeyboardEvent): void => {
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (context.handleResizeKey(event)) return;
+    const tab = event.target instanceof HTMLElement ? event.target.closest<HTMLButtonElement>(".tabs button[data-tab]") : null;
+    if (tab && event.target === tab && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+      const tabs = [...document.querySelectorAll<HTMLButtonElement>(".tabs button[data-tab]:not([disabled])")];
+      const index = tabs.indexOf(tab);
+      if (index < 0) return;
+      const nextIndex = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+        : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+      event.preventDefault();
+      tabs[nextIndex]?.focus();
+      tabs[nextIndex]?.click();
+      return;
+    }
     const taskRow = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>(".task-card") : null;
     if (taskRow && event.target === taskRow) {
       if (event.key === "Enter" || event.key === " ") {

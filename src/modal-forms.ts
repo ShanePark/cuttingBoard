@@ -11,6 +11,8 @@ import {
   infoCopy
 } from "./modal-content";
 import { openModal } from "./modal";
+import { shortcutAria, shortcutHint } from "./shortcuts";
+import { windowPlatform } from "./window-controls";
 import { matchedServiceForTask } from "./presentation";
 import type {
   AppInfo,
@@ -116,6 +118,8 @@ export function createModalForms(context: ModalFormsContext) {
     const readOnly = active ? "readonly" : "";
     const disabled = active ? "disabled" : "";
     const appInfo = context.getAppInfo();
+    const saveShortcut = shortcutAria("S", windowPlatform);
+    const saveTitle = `Save (${shortcutHint("S", windowPlatform)})`;
     const deleteAction = profile
       ? `<button class="secondary-button danger-button icon-button-label profile-delete-action" type="button" data-action="delete-profile" data-profile-id="${h(profile.id)}" aria-label="Delete ${h(profile.name)}" title="Delete profile" ${appInfo?.demo ? "disabled" : ""}>${uiIcon("trash", 15)} Delete</button>`
       : "";
@@ -125,12 +129,24 @@ export function createModalForms(context: ModalFormsContext) {
     <label>Project root<div class="field-with-button"><input id="project-root" name="project_root" required value="${h(profile?.project_root ?? "")}" ${readOnly}><button class="secondary-button" type="button" data-action="choose-root" ${disabled}>Choose</button></div></label>
     <div class="task-editor-heading"><strong>Tasks</strong><button class="quiet-button icon-button-label" type="button" data-action="add-task-row" ${disabled}>${uiIcon("plus", 13)} Add task</button></div>
     <div id="task-editors">${tasks.map((task) => renderTaskEditor(task, active)).join("")}</div>
-    ${activeNote}<div class="modal-actions">${deleteAction}<button class="secondary-button" type="button" data-action="close-modal">Cancel</button><button class="primary-button" type="button" data-action="save-profile" ${profile ? `data-profile-id="${h(profile.id)}"` : ""} ${appInfo?.demo || active ? "disabled" : ""}>Save</button></div>
+    ${activeNote}<div class="modal-actions">${deleteAction}<button class="secondary-button" type="button" data-action="close-modal">Cancel</button><button class="primary-button" type="button" data-action="save-profile" ${profile ? `data-profile-id="${h(profile.id)}"` : ""} ${appInfo?.demo || active ? "disabled" : `title="${saveTitle}" aria-keyshortcuts="${saveShortcut}"`}>Save</button></div>
   </form>`);
   }
 
   function addTaskRow(): void {
-    document.querySelector("#task-editors")?.insertAdjacentHTML("beforeend", renderTaskEditor({ name: "", cwd: ".", command: "", expected_port: null }));
+    const editors = document.querySelector("#task-editors");
+    editors?.insertAdjacentHTML("beforeend", renderTaskEditor({ name: "", cwd: ".", command: "", expected_port: null }));
+    editors?.lastElementChild?.querySelector<HTMLInputElement>('[data-task-field="name"]')?.focus();
+  }
+
+  function removeTaskRow(target: HTMLElement): void {
+    const row = target.closest(".task-editor");
+    if (!row) return;
+    const adjacent = row.nextElementSibling ?? row.previousElementSibling;
+    row.remove();
+    const next = adjacent?.querySelector<HTMLInputElement>('[data-task-field="name"]')
+      ?? document.querySelector<HTMLButtonElement>('[data-action="add-task-row"]');
+    next?.focus();
   }
 
   return {
@@ -145,14 +161,15 @@ export function createModalForms(context: ModalFormsContext) {
     showSettings,
     showProfileEditor,
     addTaskRow,
-    hasProfileForm,
+    removeTaskRow,
+    profileForm,
     profileFormBaseline,
     readProfileForm
   };
 }
 
-export function hasProfileForm(): boolean {
-  return Boolean(document.querySelector<HTMLFormElement>("#profile-form"));
+export function profileForm(): HTMLFormElement | null {
+  return document.querySelector<HTMLFormElement>("#profile-form");
 }
 
 export function profileFormBaseline(): string | undefined {

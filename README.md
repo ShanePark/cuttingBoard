@@ -27,6 +27,24 @@ Cutting Board is a local-first desktop app built with [Tauri 2](https://v2.tauri
   <img src="assets/cutting-board-launch-profiles.png" alt="Cutting Board Launch view with a task and its console" width="960" />
 </p>
 
+## Keyboard shortcuts
+
+On Linux, use `Alt` or `Ctrl` wherever the table shows `⌘`. For example, `Alt+,` opens Settings.
+
+| Shortcut | Action |
+| --- | --- |
+| `⌘,` | Open Settings. |
+| `⌘1`, `⌘2`, `⌘3` | Switch to Services, Docker or Launch. |
+| `⌘R` | Refresh workspace data. |
+| `⌘F` | Find in the visible log. |
+| `Enter` / `Shift+Enter` | Confirm a log search and move to the next / previous match. |
+| `⌘G` / `⌘Shift+G` | Move to the next / previous log search match. |
+| `⌘S` | Save the open Launch profile editor when Save is enabled. |
+| `Escape` | Close the active dialog or log search and restore focus. |
+| `Left` / `Right`, `Home` / `End` | Switch workspace tabs while a tab has keyboard focus. |
+
+Workspace tab and refresh shortcuts are inactive while an editable field has focus or a dialog is open. Settings also appears in the macOS application menu.
+
 ## Control CLI
 
 ```bash

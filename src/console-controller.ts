@@ -1,4 +1,6 @@
 import { uiIcon } from "./icons";
+import { appShortcut, shortcutAria, shortcutHint, shortcutModifier } from "./shortcuts";
+import { windowPlatform } from "./window-controls";
 import { patchConsoleOutput } from "./console-dom";
 import {
   captureConsoleLogSelection,
@@ -230,18 +232,39 @@ export class ConsoleController {
     return true;
   }
 
+  findInConsole(): boolean {
+    const output = this.context.elements.workspace.querySelector<HTMLElement>(".launch-console:not(.is-minimized) .console-output");
+    const log = output?.querySelector<HTMLTextAreaElement>(".console-log");
+    if (!output || !(log instanceof HTMLTextAreaElement) || !log.value || !output.getClientRects().length
+      || !["log", "log-alert"].includes(output.dataset.consoleOutputKind ?? "")) return false;
+    this.openLogSearch(output, log);
+    return true;
+  }
+
   handleOutputKey(event: KeyboardEvent): boolean {
+    if (event.defaultPrevented || event.isComposing) return false;
+    const findShortcut = appShortcut(event, windowPlatform) === "find";
     const eventElement = event.target instanceof Element ? event.target : null;
-    const searchInput = eventElement?.closest<HTMLInputElement>(".console-search-input");
-    if (searchInput) {
+    const search = this.logSearch;
+    const searchShell = search?.output.closest<HTMLElement>(".console-output-shell");
+    if (search && searchShell?.contains(eventElement)) {
       if (event.key === "Escape") {
         event.preventDefault();
         this.closeLogSearch(true);
         return true;
       }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f" && !event.altKey && !event.isComposing) {
+      if (shortcutModifier(event, windowPlatform) && (event.key.toLowerCase() === "g" || event.code === "KeyG")) {
         event.preventDefault();
-        searchInput.select();
+        if (event.repeat) return true;
+        if (!this.commitLogSearch(search, true)) this.moveLogSearch(event.shiftKey ? "previous" : "next");
+        return true;
+      }
+    }
+    const searchInput = eventElement?.closest<HTMLInputElement>(".console-search-input");
+    if (searchInput) {
+      if (findShortcut) {
+        event.preventDefault();
+        if (!event.repeat) searchInput.select();
         return true;
       }
       if (event.key === "Enter" && !event.altKey && !event.isComposing) {
@@ -259,19 +282,14 @@ export class ConsoleController {
     const key = output ? this.consoleOutputKey(output) : null;
     if (!output || !log || !key || !["log", "log-alert"].includes(output.dataset.consoleOutputKind ?? "")) return false;
 
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f" && !event.altKey && !event.isComposing) {
+    if (findShortcut) {
       event.preventDefault();
-      if (log instanceof HTMLTextAreaElement) this.openLogSearch(output, log);
+      if (!event.repeat && log instanceof HTMLTextAreaElement) this.openLogSearch(output, log);
       return true;
     }
 
-    if (event.key === "Escape" && this.logSearch?.output === output) {
-      event.preventDefault();
-      this.closeLogSearch(true);
-      return true;
-    }
-
-    if (log instanceof HTMLTextAreaElement && !event.altKey && !event.isComposing && (event.ctrlKey || event.metaKey)) {
+    if (log instanceof HTMLTextAreaElement && (shortcutModifier(event, windowPlatform)
+      || (!event.altKey && (event.ctrlKey || event.metaKey)))) {
       if (event.key === "PageUp" || event.key === "PageDown") {
         event.preventDefault();
         const direction = event.key === "PageUp" ? "top" : "bottom";
@@ -656,15 +674,18 @@ export class ConsoleController {
   }
 
   private renderConsoleSearch(): string {
-    return `<div class="console-search" role="search"><input class="console-search-input" type="search" aria-label="Find in log" placeholder="Find in log (Enter)" autocomplete="off" spellcheck="false"><span class="console-search-count" data-console-search-count aria-live="polite"></span><button class="console-search-button" type="button" data-action="console-search-previous" aria-label="Previous match" title="Previous match">↑</button><button class="console-search-button" type="button" data-action="console-search-next" aria-label="Next match" title="Next match">↓</button><button class="console-search-button console-search-close" type="button" data-action="close-console-search" aria-label="Close search" title="Close search">×</button></div>`;
+    return `<div class="console-search" role="search"><input class="console-search-input" type="search" aria-label="Find in log" placeholder="Find in log (Enter)" autocomplete="off" spellcheck="false"><span class="console-search-count" data-console-search-count aria-live="polite"></span><button class="console-search-button" type="button" data-action="console-search-previous" aria-label="Previous match" aria-keyshortcuts="${shortcutAria("Shift+G", windowPlatform)}" title="Previous match (Shift+Enter or ${shortcutHint(windowPlatform === "macos" ? "⇧G" : "Shift+G", windowPlatform)})">↑</button><button class="console-search-button" type="button" data-action="console-search-next" aria-label="Next match" aria-keyshortcuts="${shortcutAria("G", windowPlatform)}" title="Next match (Enter or ${shortcutHint("G", windowPlatform)})">↓</button><button class="console-search-button console-search-close" type="button" data-action="close-console-search" aria-label="Close search" aria-keyshortcuts="Escape" title="Close search (Esc)">×</button></div>`;
   }
 
   private openLogSearch(output: HTMLElement, log: HTMLTextAreaElement): void {
-    if (this.logSearch?.output !== output) {
-      this.closeLogSearch(false);
-      const shell = output.closest<HTMLElement>(".console-output-shell");
-      shell?.querySelector<HTMLElement>(".console-search")?.remove();
+    if (this.logSearch?.output === output) {
+      this.logSearch.input.focus({ preventScroll: true });
+      this.logSearch.input.select();
+      return;
     }
+    this.closeLogSearch(false);
+    const shell = output.closest<HTMLElement>(".console-output-shell");
+    shell?.querySelector<HTMLElement>(".console-search")?.remove();
 
     let search = this.logSearch;
     if (!search) {

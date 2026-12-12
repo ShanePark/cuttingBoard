@@ -13,6 +13,8 @@ export function detectWindowPlatform(userAgent: string): WindowPlatform {
   return "other";
 }
 
+export const windowPlatform = detectWindowPlatform(navigator.userAgent);
+
 export function renderWindowControls(platform: WindowPlatform): string {
   if (platform !== "linux") return "";
   return `<div class="window-controls" role="group" aria-label="Window">

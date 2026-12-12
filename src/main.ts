@@ -15,6 +15,7 @@ import { patchLaunchSelection } from "./launch-dom";
 import { launchProfileIsCollapsible, orderLaunchProfiles } from "./launch-state";
 import { createServiceActions } from "./service-actions";
 import { createKeyboardNavigation, focusContainerCard, focusServiceCard, focusTaskRow } from "./keyboard-navigation";
+import { appShortcut, workspaceShortcutAllowed } from "./shortcuts";
 import { createLaunchRefresh } from "./launch-refresh";
 import { createListScroll } from "./list-scroll";
 import { openModal, closeModal as closeModalView, trapModalFocus } from "./modal";
@@ -23,7 +24,7 @@ import { createServiceConsoleData } from "./service-console-data";
 import { updateSettingsFromControl } from "./settings";
 import { createUpdateController, UPDATE_CHECK_INTERVAL_MS } from "./update-controller";
 import { createUpdateProgressView, type UpdateProgressEvent } from "./update-progress";
-import { detectWindowPlatform, runWindowAction, trackMaximizedState } from "./window-controls";
+import { runWindowAction, trackMaximizedState, windowPlatform } from "./window-controls";
 import { createServiceBoardGroupsSelector } from "./presentation";
 import {
   launchConsoleOutputKind,
@@ -94,7 +95,6 @@ const SYSTEM_METRICS_POLL_INTERVAL = 2000;
 const root = document.querySelector<HTMLDivElement>("#app");
 if (!root) throw new Error("Missing application root");
 
-const windowPlatform = detectWindowPlatform(navigator.userAgent);
 document.documentElement.dataset.platform = windowPlatform;
 root.innerHTML = renderAppShell(windowPlatform);
 void trackMaximizedState(root).catch(() => undefined);
@@ -306,10 +306,10 @@ const launchActions = createLaunchActions({
   setSelectedTask,
   focusTaskConsole,
   updateTaskLogTail,
-  renderLaunch,
+  renderLaunch: (force) => { if (activeTab === "launch") renderLaunch(force); },
   refreshLaunch,
   renderHeaderCounts,
-  hasProfileForm: modalForms.hasProfileForm,
+  profileForm: modalForms.profileForm,
   profileFormBaseline: modalForms.profileFormBaseline,
   readProfileForm: modalForms.readProfileForm,
   openModal,
@@ -400,6 +400,7 @@ root.addEventListener("keydown", (event) => {
     event.stopPropagation();
     return;
   }
+  if (event.defaultPrevented || event.isComposing) return;
   if (!consoleController.handleOutputKey(event)) keyboardNavigation.handleKeyboard(event);
 });
 root.addEventListener("beforeinput", (event) => {
@@ -437,12 +438,55 @@ document.addEventListener("keydown", (event) => {
     event.stopPropagation();
     return;
   }
-  if (!document.querySelector(".modal-backdrop")) return;
-  if (event.key === "Escape") closeModal();
+  if (event.defaultPrevented || event.isComposing) return;
+  const modalOpen = Boolean(document.querySelector(".modal-backdrop"));
+  const shortcut = appShortcut(event, windowPlatform);
+  if (shortcut) {
+    if (shortcut === "settings") {
+      event.preventDefault();
+      if (!event.repeat) showSettings();
+      return;
+    }
+    if (shortcut === "save") {
+      if (modalOpen && document.querySelector("#profile-form")) {
+        event.preventDefault();
+        if (!event.repeat) document.querySelector<HTMLButtonElement>('[data-action="save-profile"]:not(:disabled)')?.click();
+      }
+      return;
+    }
+    // Never reload the webview, including while a dialog or editor owns focus.
+    if (shortcut === "refresh") event.preventDefault();
+    const editing = event.target instanceof HTMLElement && Boolean(event.target.closest('input, textarea:not(.console-log), select, [contenteditable]:not([contenteditable="false"])'));
+    if (!workspaceShortcutAllowed(modalOpen, editing)) return;
+    if (shortcut === "find") {
+      if (event.repeat || consoleController.findInConsole()) event.preventDefault();
+      return;
+    }
+    event.preventDefault();
+    if (event.repeat) return;
+    if (shortcut === "refresh") void refreshWorkspace();
+    else {
+      const tab = root.querySelector<HTMLButtonElement>(`[data-tab="${shortcut}"]`);
+      tab?.focus();
+      tab?.click();
+    }
+    return;
+  }
+  if (!modalOpen) return;
+  if (event.key === "Escape" && !event.repeat) {
+    event.preventDefault();
+    closeModal();
+  }
   else if (event.key === "Tab") trapModalFocus(event);
 });
 
+void listen("open-settings", showSettings).catch(() => undefined);
 void bootstrap();
+
+function showSettings(): void {
+  if (!settingsReady || updateProgressView.isActive() || document.querySelector(".modal-backdrop")) return;
+  modalForms.showSettings();
+}
 
 async function bootstrap(): Promise<void> {
   try {
@@ -566,13 +610,22 @@ function remapServiceSelectionForRestart(): void {
   serviceConsoleData.remapServiceSelectionForRestart();
 }
 
+function updateWorkspaceNavigation(): void {
+  document.querySelectorAll<HTMLElement>("[data-tab]").forEach((item) => {
+    const active = item.dataset.tab === activeTab;
+    item.classList.toggle("is-active", active);
+    if (active) item.setAttribute("aria-current", "page");
+    else item.removeAttribute("aria-current");
+  });
+}
+
 function focusServiceConsole(serviceId: string): void {
   if (activeTab !== "services") {
     consoleController.captureLaunchConsoleState();
     consoleController.captureServicesConsoleState();
     serviceConsoleData.stopServiceLogElapsedTimer();
     activeTab = "services";
-    document.querySelectorAll<HTMLElement>("[data-tab]").forEach((item) => item.classList.toggle("is-active", item.dataset.tab === "services"));
+    updateWorkspaceNavigation();
   }
   selectService(serviceId);
   if (!consoleController.isPanelOpen("console")) consoleController.toggleBottomPanel("console");
@@ -1016,7 +1069,7 @@ async function handleClick(event: Event): Promise<void> {
       if (activeTab === "services") serviceConsoleData.stopServiceLogElapsedTimer();
     }
     activeTab = tab;
-    document.querySelectorAll<HTMLElement>("[data-tab]").forEach((item) => item.classList.toggle("is-active", item.dataset.tab === tab));
+    updateWorkspaceNavigation();
     render(true);
     if (tab === "services") serviceConsoleData.resumeServiceLogElapsedTimer();
     if (tab === "services" && servicesConsoleTarget?.kind === "service") void refreshSelectedServiceLogs();
@@ -1028,7 +1081,7 @@ async function handleClick(event: Event): Promise<void> {
   if (!action) return;
   try {
     if (action === "service-details") modalForms.showServiceDetails(findService(required(target.dataset.serviceId)));
-    else if (action === "select-service") selectService(required(target.dataset.serviceId), false);
+    else if (action === "select-service") selectService(required(target.dataset.serviceId), event instanceof MouseEvent && event.detail === 0);
     else if (action === "open-service") await serviceActions.openService(required(target.dataset.serviceId));
     else if (action === "restart-service") serviceActions.requestRestartService(required(target.dataset.serviceId));
     else if (action === "confirm-restart-service") await serviceActions.confirmRestartService(required(target.dataset.serviceId));
@@ -1053,7 +1106,7 @@ async function handleClick(event: Event): Promise<void> {
     else if (action === "stop-container") await containerActions.operateContainer(required(target.dataset.containerId), false);
     else if (action === "container-details") modalForms.showContainerDetails(findContainer(required(target.dataset.containerId)));
     else if (action === "settings") {
-      if (settingsReady) modalForms.showSettings();
+      showSettings();
     }
     else if (action === "update" && appInfo?.update_supported && !appInfo.demo) await updateController.updateAndRestart();
     else if (action === "toggle-settings-info") modalForms.toggleSettingsInfo(target);
@@ -1091,7 +1144,7 @@ async function handleClick(event: Event): Promise<void> {
     else if (action === "toggle-bottom-panel") consoleController.toggleBottomPanel(required(target.dataset.panelId));
     else if (action === "choose-root") await chooseProfileRoot();
     else if (action === "add-task-row") modalForms.addTaskRow();
-    else if (action === "remove-task-row") target.closest(".task-editor")?.remove();
+    else if (action === "remove-task-row") modalForms.removeTaskRow(target);
   } catch (error) {
     toast(messageOf(error), true);
   }

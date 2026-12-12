@@ -36,6 +36,29 @@ use std::{
 };
 use tauri::{Manager, State};
 
+#[cfg(target_os = "macos")]
+fn install_settings_menu(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::{
+        menu::{MenuItem, PredefinedMenuItem},
+        Emitter,
+    };
+
+    if let Some(menu) = app.menu() {
+        if let Some(app_menu) = menu.items()?.first().and_then(|item| item.as_submenu()) {
+            let settings =
+                MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
+            let separator = PredefinedMenuItem::separator(app)?;
+            app_menu.insert_items(&[&settings, &separator], 2)?;
+        }
+    }
+    app.on_menu_event(|app, event| {
+        if event.id().as_ref() == "settings" {
+            let _ = app.emit_to("main", "open-settings", ());
+        }
+    });
+    Ok(())
+}
+
 #[derive(Clone)]
 struct AppState(Arc<AppStateInner>);
 
@@ -870,6 +893,9 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            install_settings_menu(app)?;
+
             let config_dir = app.path().app_config_dir().map_err(|error| {
                 format!("Could not resolve the app configuration directory: {error}")
             })?;
